@@ -1,0 +1,150 @@
+enhancement:
+  enabled: true
+  template: prompt_enhance.md
+  target_words: [400, 800]
+  max_words: 1200
+  on_invalid: original
+vc_tools:
+  documentation: vc_tools.md
+  api_version: "2.0"
+harness:
+  blender_version: "4.5"
+  blender_available: true
+  summary_samples: 6
+  content_samples: 8
+  visual_feedback: true
+  preview_frames: 8
+  preview_width: 416
+  fps: 16
+  frame_count: 80
+  max_frame_count: 80
+  resolution: [832, 480]
+  output_video: output.mp4
+  script_name: main.py
+  judge:
+    enabled: false
+model:
+  observation_template: |
+    {%- if output.output | length < 10000 -%}
+    {
+      "returncode": {{ output.returncode }},
+      "turn_budget": {{ turn_budget | tojson }},
+      "output": {{ output.output | tojson }}
+      {%- if output.exception_info %}, "exception_info": {{ output.exception_info | tojson }}{% endif %}
+    }
+    {%- else -%}
+    {
+      "returncode": {{ output.returncode }},
+      "turn_budget": {{ turn_budget | tojson }},
+      "output_head": {{ output.output[:5000] | tojson }},
+      "output_tail": {{ output.output[-5000:] | tojson }},
+      "elided_chars": {{ output.output | length - 10000 }},
+      "warning": "Output too long."
+      {%- if output.exception_info %}, "exception_info": {{ output.exception_info | tojson }}{% endif %}
+    }
+    {%- endif -%}
+  format_error_template: |
+    {% if finish_reason is defined and (finish_reason == "length" or (finish_reason == "tool_calls" and not has_tool_calls)) -%}
+    Your previous response reached the output token limit (finish_reason={{ finish_reason }}) before you produced a tool call, so it was cut off. Respond more concisely and finish with exactly one bash tool call.
+    {%- else -%}
+    Tool call error:
+
+    <error>
+    {{error}}
+    </error>
+
+    Every response must call the 'bash' tool exactly once with {"command": "..."}.
+    To finish, run `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` on its own.
+    {%- endif %}
+
+environment:
+  environment_class: local
+  timeout: 900          # per command; run_blender includes a full render
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    PIP_PROGRESS_BAR: "off"
+    TQDM_DISABLE: "1"
+
+agent:
+  finish_turns: 10
+  reserve_turns: 4
+  step_limit: 30
+  cost_limit: 0          # per-task cost limit is meaningless without price data; use step_limit
+  wall_time_limit_seconds: 1800
+  max_consecutive_format_errors: 3
+  repeat_warn: 3         # warn from the 3rd consecutive near-identical command with the same result
+  repeat_stop: 6         # ... and end the task (exit status RepeatedActions) at the 6th
+  system_template: |
+    You are a Blender technical artist, animator and Python programmer. Reconstruct a coherent colored 3D scene from a reference image and text. Use procedural geometry, materials, lighting and animation. Work through exactly one bash tool call per response. You have a limited command interface, not a general terminal. Prefer documented vc_tools functions when they fit the task. Preserve enough turns to preview and submit a renderable scene.
+  instance_template: |
+    ## Task
+    Write one Blender {{ blender_version }} scene script named main.py. The goal is a convincing 3D reconstruction with plausible movement. Preserve the layout, scale relationships, occlusions, proportions, silhouette, material colors, lighting, perspective and framing of the attached image at frame 1. Use the image for the opening composition and the description for intended events. Treat estimated anchors and proposed timing as adjustable guidance.
+    <scene_description>
+    {{ task }}
+    </scene_description>
+
+    ## Script contract
+    Use bpy in a factory scene. Delete default objects, build the scene from scratch, create a camera and set scene.camera. Build the complete scene in main.py using the documented project library and permitted Blender APIs. Import the library with import vc_tools as vc. Do not copy library implementations or modify import paths. Use actual 3D meshes and curves. Build procedural materials with Blender 4.5 shader nodes, use appropriate roughness, transparency, highlights and shadows. Keep objects recognizable at preview size. Pay attention to contacts, anatomy, silhouettes and occlusion. Avoid intersections unless justified. Use reasonable geometry density, reuse meshes and materials and keep evaluated faces below about 500k. Avoid unnecessary heavy volumetrics, simulations, subdivision or motion blur. Seed any randomness.
+    The scene starts with frame_start=1, frame_end={{ frame_count }}, frame_step=1 and fps={{ fps }}. Fit all action into {{ frame_count/fps }} seconds, including the final pose. Use keyframes, constraints or shape keys. Animate the camera only as needed. Use a real animated scene that reads clearly across the frame range. Do not use frame handlers, drivers executing arbitrary code, external assets, files, reference image textures, image planes, projections or add-ons.
+    Allowed imports: bpy, bmesh, mathutils, mathutils.geometry, mathutils.noise, mathutils.bvhtree, mathutils.kdtree, bpy_extras.object_utils, math, random, itertools, functools, collections, colorsys, statistics, array, bisect, operator, string, re, time, copy, vc_tools (only import vc_tools as vc). No other imports. No open, exec, eval, system calls, filesystem access, loading or saving, installing, network or inspecting the environment.
+    The harness owns Cycles CPU rendering, OIDN, color management, frame range, encoding and {{ resolution[0] }}x{{ resolution[1] }} H.264 output. Leave those settings untouched. Do not call render or configure output. Camera, lights, world, geometry, materials and actions are your responsibility. Finish the script with the scene ready to render.
+
+    ## Available Python Library
+    {{ vc_tools_documentation }}
+
+    ## Commands
+    Call bash with one command string per turn. The following is the complete Bash command grammar. No compound commands, shell expansion, extra programs, pipelines, comments outside a heredoc or other paths. The working file is main.py.
+    - Write or replace the script with a literal heredoc: cat > main.py <<'EOF' followed by a newline, Python source, then EOF on a line by itself. Append with cat >> main.py <<'EOF'. One heredoc per call. Keep the file below 200000 UTF-8 bytes. You can build it in several chunks. Inside the Python you write with cat, call vc_tools directly and prefer its documented functions when applicable. Multiple calls, loops and ordinary Python variables are supported.
+    - Inspect with nl -ba main.py, wc -l main.py, cat main.py, or sed -n '10,45p' main.py. Use nl -ba main.py START END to view an inclusive range with current file line numbers, including blank lines. Example: nl -ba main.py 239 257. Long output is truncated. Use ranges.
+    - Replace an inclusive line range with one or more literal lines: sed -i '10,12cNEW CODE' main.py (literal newline characters are allowed within the quoted replacement). Delete with sed -i '10,12d' main.py. Only c and d are supported for editing. Successful sed -i edits report the original range, lines removed and inserted, the signed offset for subsequent lines and the new file length. You can always rewrite with a heredoc.
+    - check_script main.py inspects syntax, allowed imports and required scene structure. Fix all errors.
+    - run_blender main.py runs the current script from scratch with CPU Cycles. You receive a report and {{ preview_frames }} evenly spaced colored preview images including frame 1 and the last frame. These are your own renders. The final video will be rendered at higher resolution and sampling after submission.
+    - echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT submits the last successfully previewed script. No further actions are possible after submission.
+
+    ## Workflow
+    {{ initial_turn_budget }}
+    Use the latest turn_budget or format correction for the next action.
+    The remaining count includes the action you are about to take.
+    Each response uses one turn, including submission.
+
+    1. Read the scene description and inspect the reference image. Identify the
+       primary subjects, framing, contacts, motion and essential constraints.
+
+    2. Consult the library selection table before writing helpers. Prefer
+       documented operations for geometry, placement and motion. Batch
+       repeated static details that can share a mesh. Write custom code
+       for the parts that define this particular scene.
+
+    3. Build a complete first version in main.py. Establish the camera,
+       primary subjects, essential contacts and main motion before adding
+       fine surface detail. Keep the scene inexpensive to rebuild.
+
+    4. Check main.py with check_script and preview it with run_blender.
+       Compare the opening frame with the reference and inspect the motion
+       across the sampled frames. A successful preview can still be missing
+       a subject, a body part or a required action.
+
+       Fix execution failures and missing essentials first. For further
+       revisions, identify a visible defect that matters to the requested
+       scene. Check the same region and moment in the next preview. If the
+       change did not help, stop repeating small adjustments. Simplify any
+       remaining serious defect and verify the result. Preserve the requested
+       camera behavior when correcting motion.
+
+       Once framing, subjects, contacts and motion are convincing at the
+       intended scale, submit if can_submit is true. Skip optional polish
+       that only adds background detail. Preview again after any script
+       change. Follow the remaining-turn rules below throughout.
+
+    5. With {{ finish_turns }} or fewer turns left, prioritize delivering a
+       renderable video. Stop optional refinements. Fix blocking issues and
+       simplify expensive or broken details while preserving the main action.
+
+    6. With {{ reserve_turns }} or fewer turns left, submit immediately if
+       can_submit is true. Otherwise reserve turns for check, preview and submit.
+       With two turns left and no valid preview, preview now and submit on success.
+       With one turn left, submit only if the current script has a valid preview.
+       Never claim that an unverified script was rendered.
+
+    7. Finish with echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT on its own.

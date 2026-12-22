@@ -1,0 +1,26 @@
+model:
+  model_class: video_coder_harness.models.VisualResponseModel
+  model_name: ${VC_MODEL}
+  cost_tracking: ignore_errors
+  model_kwargs:
+    drop_params: true
+    parallel_tool_calls: false
+    reasoning_effort: high
+    api_base: ${GPT_API_BASE}
+
+harness:
+  bpy_python: ${VC_COLOR_ROOT}/envs/bpy-python
+  preflight_timeout: 120
+  preview_timeout: 1200
+  final_render_timeout: 7200
+  threads: 8
+  oidn: true
+  preview_samples: 4
+  final_samples: 16
+  max_bounces: 4
+
+environment:
+  timeout: 1500
+agent:
+  step_limit: 100
+  wall_time_limit_seconds: 10800

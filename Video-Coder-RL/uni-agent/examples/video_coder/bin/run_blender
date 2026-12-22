@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Agent-facing wrapper: execute a bpy script with Blender 4.5 in the current directory (it renders the video here).
+set -euo pipefail
+unset CDPATH PYTHONHOME LD_LIBRARY_PATH LD_PRELOAD
+root="$(cd -- "$(/usr/bin/dirname -- "$(/usr/bin/realpath -e -- "$0")")/.." && pwd -P)"
+repo="$(cd -- "$root/../../../.." && pwd -P)"
+py="$repo/envs/vcColor/bin/python"
+export PATH="$repo/envs/vcColor/bin:/usr/bin:/bin"
+export HOME="$repo/envs/runtime/home" TMPDIR="$repo/envs/runtime/tmp" XDG_CACHE_HOME="$repo/envs/runtime/cache"
+export PYTHONPATH="$root" PYTHONSAFEPATH=1 PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec "$py" -B -m video_coder_harness.blender_exec "$@"
