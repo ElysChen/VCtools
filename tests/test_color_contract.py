@@ -154,7 +154,7 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     run.mkdir()
     pre=g.blender_preflight(h)
     g.write_manifest(run,cfg,path,[task],pre)
-    with patch.object(model,'describe',side_effect=lambda messages:enhanced()),patch.object(g,'get_model',return_value=model),patch.object(model,'_query',side_effect=query),patch.object(model,'_calculate_cost',return_value={'cost':0.0}):
+    with patch.object(model,'describe',side_effect=lambda messages:enhanced('一只蓝色杯子。')),patch.object(g,'get_model',return_value=model),patch.object(model,'_query',side_effect=query),patch.object(model,'_calculate_cost',return_value={'cost':0.0}):
         r=g.run_task(task,cfg,run,g.CallBudget(15))
         print('end to end',r['status'],r['exit_status'],r['error'],r['n_calls'],r['n_blocked'])
         assert r['status']=='accepted' and seen==commands and r['n_blocked']==2,str(r)[:1200]
@@ -203,6 +203,25 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     assert proof==track['extensions']['validation']
     assert result['n_calls']==len(commands) and result['n_calls_total']==len(commands)+1
     assert result['enhancement']['status']=='success'
+    snapshot=td/'enhancement.json'
+    saved=snapshot.read_bytes()
+    assert proof['enhancement_sha256']==result['enhancement']['snapshot_sha256']
+    snapshot.unlink()
+    denied(lambda:g.audit(task,cfg,td,track))
+    snapshot.write_bytes(saved+b' ')
+    denied(lambda:g.audit(task,cfg,td,track))
+    snapshot.write_bytes(saved)
+    for field in ('snapshot_sha256','model_name','status'):
+        denied(lambda:g.audit(task,cfg,td,track,{**result['enhancement'],field:'changed'}))
+    changed=deepcopy(track)
+    changed['messages'][1]['content'][0]['text']=changed['messages'][1]['content'][0]['text'].replace(
+        'Synthetic scene.', 'Other scene.', 1)
+    denied(lambda:g.audit(task,cfg,td,changed))
+    original_image=img.read_bytes()
+    Image.new('RGB',(64,64),'green').save(img)
+    denied(lambda:g.audit(task,cfg,td,track))
+    img.write_bytes(original_image)
+    assert g.audit(task,cfg,td,track)==proof
     assert (td/'workspace/main.py').read_bytes()==(td/'final_run/main.py').read_bytes()
     assert 'def vc_' not in (td/'final_script.py').read_text()
     assert 'import vc_tools as vc' in (td/'final_script.py').read_text()

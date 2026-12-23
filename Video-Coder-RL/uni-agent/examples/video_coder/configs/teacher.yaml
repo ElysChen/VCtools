@@ -2,7 +2,6 @@ enhancement:
   enabled: true
   template: prompt_enhance.md
   target_words: [400, 800]
-  max_words: 1200
   on_invalid: original
 vc_tools:
   documentation: vc_tools.md

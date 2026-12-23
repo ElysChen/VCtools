@@ -105,7 +105,7 @@ PY
 | 阶段 | 执行者与代码 | 数据如何流转 |
 |---|---|---|
 | 输入与配置 | `tasks.py`、`generate.py` | 校验文本、图片与摘要，将 `configs/gpt_local.yaml` 覆盖到 `configs/teacher.yaml`。 |
-| 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 按 `configs/prompt_enhance.md` 输出场景、实体、空间关系、镜头、外观、运动和约束七节。此时不开放工具。结构无效时回退原文。 |
+| 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 沿用 `configs/prompt_enhance.md` 的七节结构和 400–800 英文词的提示，不强制标题、语言、围栏或词数。只使用已完成响应中的可见正文，不开放工具，不增加编程轮次。 |
 | 编程交互 | VLM、`agent.py`、`turn_budget.py` | 把选定的场景说明和原首帧送入编程阶段。模型每轮调用一次受限的 `bash`，写入、查看或修改 `main.py`。反馈包含剩余轮次和能否提交。 |
 | 工具与预览 | `execution_policy.py`、`static_check.py`、`blender_exec.py` | `check_script main.py` 做静态检查，`run_blender main.py` 在受限进程中构建场景并返回预览图或错误。预览后若修改脚本，需要重新预览。 |
 | 独立终渲与发布 | `run_bpy.py`、`renderer.py`、`video.py` 和顶层入口 | 核对输入、轨迹、脚本及函数库摘要。重新建场渲染，验证编码、帧数、时序和画面检查结果。仅验收通过后发布成片。 |
@@ -126,10 +126,15 @@ PY
 | 位置 | 用途 |
 |---|---|
 | 样例目录的 `run.log`、`run/summary.json` | 执行日志、请求次数和验收状态。失败时先查看这两份文件。 |
+| 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
 | 任务目录的 `traj.json` | 编程回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
 | 任务目录的 `workspace/previews/` | 各次预览的图片和报告。 |
 | 任务目录的 `final_script.py`、`final_run/report.json` | 脚本快照和独立终渲报告。存在脚本快照不代表已发布成片。 |
+
+增强状态见 `result.json` 的 `enhancement`。成功时采用可见正文，关闭时直接使用原文。响应未完成（`IncompleteResponse`）、缺少状态（`MissingStatus`）、无正文（`EmptyText`）、无法提取（`UnsupportedOutput`）、拒答（`Refusal`）、意外工具调用（`UnexpectedToolCall`）或无法分离推理块（`UnseparatedReasoning`）时回退原文，具体原因见 `failure_reason`。场景边界标签会转义。网络重试、鉴权和预算规则不变。
+
+新运行请用新的 `--run-id`。终渲和发布都会核对 `enhancement.json` 的版本、SHA256、选用的正文及轨迹中的首条输入。记录损坏或缺失会阻止发布。旧运行可继续查看原有 `result.json` 和 `traj.json`，无需回填。
 
 - **依赖下载失败**　确认系统架构、网络和软件源提供锁定版本。遇到未知的 bpy 标签或摘要差异时，先核对包来源。
 - **隔离检查失败**　确认 Linux 内核和容器允许 Landlock、seccomp，且系统已安装 `libseccomp.so.2`。保留隔离检查，使用支持这些功能的运行环境。

@@ -4,6 +4,7 @@ Layout of an output directory:
     manifest.json                 config/tasks hashes; a directory is bound to one config
     tasks/<task_id>/workspace/    the agent's cwd (main.py ends up here)
     tasks/<task_id>/traj.json     full mini-swe-agent trajectory (saved after every step)
+    tasks/<task_id>/enhancement.json   visible candidate and selected prompt
     tasks/<task_id>/result.json   status, static check, call counts
     summary.json
 """
@@ -252,6 +253,79 @@ def fingerprint(cfg):
     return config_hash(dict(artifacts=versions(),files={str(p):file_sha256(p) for p in files if p.is_file()},
                             config=clean(cfg),python=sys.version,prefix=sys.prefix,mini=mini_version))
 
+
+class EnhancementRecordError(ValueError):
+    """The selected prompt could not be recorded or verified."""
+
+
+def _safe_prompt(text):
+    text = clean(text)
+    text = re.sub(r"(?i)data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+", "[redacted]", text)
+    return re.sub(r"(?im)\bauthorization\s*:[^\n]*", "[redacted]", text)
+
+
+def save_enhancement(task_dir, task, stats, candidate):
+    generated = _safe_prompt(candidate.text) if candidate.text else None
+    original = _safe_prompt(task.prompt)
+    selected = generated if stats["status"] == "success" else original
+    effective = enhancement.original(selected)
+    snapshot = dict(
+        schema_version=enhancement.SNAPSHOT_VERSION, task_id=task.id, model_name=stats["model_name"],
+        status=stats["status"], response_status=candidate.response_status, text_source=candidate.source,
+        output_types=list(candidate.output_types), original_prompt=original, generated_prompt=generated,
+        effective_prompt=effective, failure_reason=stats["failure_reason"],
+        word_count=len(generated.split()) if generated else None,
+        character_count=len(generated) if generated else None,
+    )
+    payload = json.dumps(clean(snapshot), ensure_ascii=False, indent=2).encode("utf-8")
+    path = task_dir / "enhancement.json"
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=task_dir, suffix=".part", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(payload)
+        tmp_path.replace(path)
+    except OSError as exc:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise EnhancementRecordError("Cannot write enhancement.json") from exc
+    stats.update(snapshot_version=enhancement.SNAPSHOT_VERSION, snapshot_sha256=hashlib.sha256(payload).hexdigest())
+    return effective
+
+
+def verify_enhancement(task_dir, task, stats, enabled, effective):
+    path = task_dir / "enhancement.json"
+    try:
+        payload = path.read_bytes()
+    except OSError as exc:
+        raise EnhancementRecordError("Cannot read enhancement.json") from exc
+    if (stats.get("snapshot_version") != enhancement.SNAPSHOT_VERSION
+            or hashlib.sha256(payload).hexdigest() != stats.get("snapshot_sha256")):
+        raise EnhancementRecordError("Enhancement snapshot digest mismatch")
+    try:
+        record = json.loads(payload)
+    except ValueError as exc:
+        raise EnhancementRecordError("Malformed enhancement.json") from exc
+    if (not isinstance(record, dict) or record.get("schema_version") != enhancement.SNAPSHOT_VERSION or record.get("task_id") != task.id
+            or record.get("original_prompt") != _safe_prompt(task.prompt)
+            or any(k not in record or record[k] != stats.get(k) for k in ("status", "model_name", "failure_reason"))):
+        raise EnhancementRecordError("Enhancement metadata mismatch")
+    generated = record.get("generated_prompt")
+    status = stats["status"]
+    if status == "success":
+        if (not enabled or stats["failure_reason"] or record.get("response_status") != "completed"
+                or not isinstance(generated, str) or not generated.strip()):
+            raise EnhancementRecordError("Invalid enhancement selection")
+        expected = enhancement.original(generated)
+    else:
+        if (status != ("fallback" if enabled else "disabled")
+                or bool(stats["failure_reason"]) != enabled or (not enabled and generated is not None)):
+            raise EnhancementRecordError("Invalid original prompt selection")
+        expected = enhancement.original(_safe_prompt(task.prompt))
+    if effective != expected or record.get("effective_prompt") != expected:
+        raise EnhancementRecordError("EffectivePromptMismatch")
+
+
 def audit(task,cfg,task_dir,traj,stats=None):
     from video_coder_harness.models import image_data_url, DEFAULT_REFERENCE_CAPTION
     from video_coder_harness.execution_policy import digest
@@ -274,12 +348,7 @@ def audit(task,cfg,task_dir,traj,stats=None):
     left,right=render_prompts(cfg,task,marker)['instance_template'].split(marker)
     require(text.startswith(left) and text.endswith(right) and len(text)>len(left)+len(right),'Template mismatch')
     effective=text[len(left):len(text)-len(right)]
-    if stats['status']=='success':
-        require(cfg['enhancement']['enabled'] and enhancement.valid_brief(effective,cfg['enhancement']['max_words']),
-                'Invalid enhanced scene')
-    else:
-        require(stats['status']==('fallback' if cfg['enhancement']['enabled'] else 'disabled')
-                and effective==enhancement.original(task.prompt),'Unexpected original scene')
+    verify_enhancement(task_dir, task, stats, cfg['enhancement']['enabled'], effective)
     prompts=render_prompts(cfg,task,effective)
     binding={}
     enhancement.bind(binding,effective,prompts)
@@ -353,6 +422,7 @@ def audit(task,cfg,task_dir,traj,stats=None):
             and messages[-1].get('extra',{}).get('exit_status')=='Submitted','Submission missing')
     require(last and last['script_sha256']==digest(workspace/'main.py'),'Last preview does not match')
     return dict(complete=True,artifacts=current,inputs=input_hash(task),prompt_digests=binding,
+                enhancement_sha256=stats['snapshot_sha256'],
                 turns=used,actions=len(calls),results=len(calls)-1,submission=pending[0],
                 script_sha256=last['script_sha256'],preview_settings=last['settings'])
 
@@ -382,9 +452,10 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     try:
         if versions()!=cfg['artifacts']:
             raise ValueError('Artifacts changed before generation')
-        effective=enhancement.enhance(cfg,task,model,stats)
+        candidate = enhancement.enhance(cfg, task, model, stats)
         if input_hash(task)!=inputs:
             raise ValueError('Input changed during enhancement')
+        effective = save_enhancement(task_dir, task, stats, candidate)
         enhancement.bind(stats,effective,render_prompts(cfg,task,effective))
         agent_start=time.monotonic()
         agent = GuardedAgent(model, env, **cfg["agent"], harness_markers=harness_markers(cfg["harness"]),

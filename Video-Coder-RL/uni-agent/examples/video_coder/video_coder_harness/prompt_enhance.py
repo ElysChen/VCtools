@@ -1,5 +1,6 @@
-"""A single independent multimodal task. Never log the completion or attach its history."""
+"""One tool-free request. Keep only the visible scene description, never the response history."""
 
+from dataclasses import dataclass
 import logging
 import re
 import time
@@ -9,15 +10,7 @@ from minisweagent.models.utils.retry import retry
 from .artifact_versions import API_VERSION, document, text_digest
 from .models import image_data_url
 
-HEADINGS = (
-    "Scene Overview",
-    "Entities",
-    "Spatial Relationships",
-    "Camera and Composition",
-    "Appearance and Lighting",
-    "Motion and Timeline",
-    "Constraints and Uncertainty",
-)
+SNAPSHOT_VERSION = 1
 BOUNDARY = re.compile(r"</?scene_description>", re.I)
 # Tenacity's default retry logger includes exception messages; avoid logging API payloads.
 quiet = logging.getLogger(__name__ + ".attempts")
@@ -35,8 +28,8 @@ def validate_config(cfg):
     if (
         type(opt["enabled"]) is not bool
         or opt["on_invalid"] != "original"
-        or not all(type(n) is int for n in (lo, hi, opt["max_words"]))
-        or not 0 < lo <= hi <= opt["max_words"]
+        or not all(type(n) is int for n in (lo, hi))
+        or not 0 < lo <= hi
         or opt["template"] != "prompt_enhance.md"
         or cfg["vc_tools"] != {"documentation": "vc_tools.md", "api_version": API_VERSION}
     ):
@@ -87,48 +80,141 @@ def record_usage(data, usage):
         data["usage_complete"] = data["input_tokens"] is not None and data["n_requests"] == 1
 
 
-def valid_brief(text, maximum):
-    if not text.startswith("## ") or BOUNDARY.search(text) or "```" in text or len(text.split()) > maximum:
-        return False
-    headings = list(re.finditer(r"^## ([^\n]+)$", text, re.M))
-    if tuple(m.group(1) for m in headings) != HEADINGS:
-        return False
-    ends = [m.start() for m in headings[1:]] + [len(text)]
-    return all(text[m.end() : end].strip() for m, end in zip(headings, ends))
+@dataclass(frozen=True)
+class Candidate:
+    text: str | None = None
+    source: str | None = None
+    response_status: str | None = None
+    output_types: tuple[str, ...] = ()
+    reason: str | None = None
 
 
-def extract(response, data, maximum):
+_STATUS_ERRORS = {
+    "completed": None,
+    "incomplete": "IncompleteResponse",
+    "failed": "FailedResponse",
+    "cancelled": "CancelledResponse",
+    "canceled": "CancelledResponse",
+    "in_progress": "PendingResponse",
+    "queued": "PendingResponse",
+}
+_THINK = re.compile(r"<\s*(/?)\s*think\s*>", re.I)
+
+
+def visible_text(text):
+    """Discard complete reasoning blocks, and reject ambiguous or unmatched tags."""
+    parts = []
+    start = 0
+    inside = False
+    for match in _THINK.finditer(text):
+        closing = bool(match[1])
+        if closing != inside:
+            return None
+        if not inside:
+            parts.append(text[start:match.start()])
+        start = match.end()
+        inside = not inside
+    if inside:
+        return None
+    parts.append(text[start:])
+    visible = "".join(parts)
+    if re.search(r"<\s*/?\s*think\b", visible, re.I):
+        return None
+    return visible.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _response_error(r, status):
+    if status in ("failed", "cancelled", "canceled"):
+        return _STATUS_ERRORS[status]
+    if r.get("error") is not None:
+        return "ResponseError"
+    details = r.get("incomplete_details")
+    if isinstance(details, dict) and details.get("reason"):
+        return "IncompleteResponse"
+    if not status:
+        return "MissingStatus"
+    return _STATUS_ERRORS.get(status, "UnknownStatus")
+
+
+def _blocked(item):
+    kind = item.get("type")
+    if kind == "refusal" or item.get("refusal"):
+        return "Refusal"
+    if item.get("tool_calls") or item.get("function_call") or (
+        isinstance(kind, str) and (kind.endswith("_call") or kind in ("tool_use", "function_call_output"))
+    ):
+        return "UnexpectedToolCall"
+    return None
+
+
+def extract(response, data):
+    """Read Responses API visible text in order, without flattening private fields."""
     r = response.model_dump() if hasattr(response, "model_dump") else response
     if not isinstance(r, dict):
-        return None
+        return Candidate(reason="UnsupportedOutput")
     record_usage(data, r.get("usage"))
-    if r.get("status") != "completed" or not isinstance(r.get("output"), list):
-        return None
-    chunks = []
-    for item in r["output"]:
+    status = r.get("status")
+    status = status if isinstance(status, str) else None
+    error = _response_error(r, status)
+    blocked = _blocked(r)
+    output = r.get("output")
+    items = output if isinstance(output, list) else []
+    types, chunks = [], []
+    for item in items:
         if not isinstance(item, dict):
-            return None
-        if item.get("type") == "reasoning":
+            types.append("other")
             continue
-        if item.get("type") != "message" or not isinstance(item.get("content"), list):
-            return None
-        for part in item["content"]:
-            if (
-                not isinstance(part, dict)
-                or part.get("type") != "output_text"
-                or not isinstance(part.get("text"), str)
-            ):
-                return None
-            chunks.append(part["text"])
-    text = "".join(chunks).replace("\r\n", "\n").strip()
-    return text if valid_brief(text, maximum) else None
+        kind = item.get("type")
+        types.append(kind if kind in ("message", "reasoning", "refusal", "function_call", "tool_call") else "other")
+        blocked = blocked or _blocked(item)
+        if kind != "message":
+            continue
+        if item.get("status") in ("incomplete", "in_progress", "failed", "cancelled"):
+            error = error or "IncompleteResponse"
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            blocked = blocked or _blocked(part)
+            if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                chunks.append(part["text"])
+
+    meta = dict(response_status=status if status in _STATUS_ERRORS else ("unknown" if status else None),
+                output_types=tuple(types))
+    if blocked:
+        return Candidate(reason=blocked, **meta)
+
+    text = "".join(chunks)
+    source = "output.message.output_text"
+    if not text.strip():
+        # Some SDKs expose output_text only as a computed property.
+        summary = r.get("output_text")
+        if not isinstance(summary, str) or not summary.strip():
+            try:
+                summary = getattr(response, "output_text", None)
+            except (AttributeError, TypeError, ValueError, KeyError):
+                summary = None
+        if isinstance(summary, str) and summary.strip():
+            text, source = summary, "output_text"
+        else:
+            empty = bool(chunks) or output == [] or types == ["reasoning"] or isinstance(summary, str)
+            return Candidate(reason=error or ("EmptyText" if empty else "UnsupportedOutput"), **meta)
+
+    text = visible_text(text)
+    if text is None:
+        return Candidate(reason="UnseparatedReasoning", **meta)
+    if not text:
+        return Candidate(reason=error or "EmptyText", **meta)
+    return Candidate(text=text, source=source, reason=error, **meta)
 
 
 def enhance(cfg, task, model, data):
     opt = cfg["enhancement"]
     if not opt["enabled"]:
         data["status"] = "disabled"
-        return original(task.prompt)
+        return Candidate()
     start = time.monotonic()
     data["status"] = "error"
     try:
@@ -151,13 +237,12 @@ def enhance(cfg, task, model, data):
             if isinstance(exc, tuple(model.abort_exceptions)) or not model.recoverable(exc):
                 raise
         else:
-            brief = extract(result, data, opt["max_words"])
-            if brief is not None:
-                data["status"] = "success"
-                return brief
-            data["failure_reason"] = "InvalidBrief"
+            candidate = extract(result, data)
+            data["failure_reason"] = candidate.reason
+            data["status"] = "fallback" if candidate.reason else "success"
+            return candidate
         data["status"] = "fallback"
-        return original(task.prompt)
+        return Candidate(reason=data["failure_reason"])
     except Exception as exc:
         data["failure_reason"] = type(exc).__name__
         raise
