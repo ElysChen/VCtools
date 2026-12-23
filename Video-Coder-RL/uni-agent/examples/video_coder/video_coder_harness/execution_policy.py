@@ -145,8 +145,11 @@ def allowed_command(command,wd,harness,timeout):
             report=(f'Edited main.py\nOriginal range: {start}-{end}\nRemoved lines: {removed}\n'
                     f'Inserted lines: {removed+delta}\nLine offset: {delta:+d}\nCurrent file length: {after}')
             return 0,report,{}
-    if a not in (['check_script','main.py'],['run_blender','main.py']):
+    preview_tool='render_first_frame' if harness.get('reconstruction') else 'run_blender'
+    if a not in (['check_script','main.py'],[preview_tool,'main.py']):
         raise ValueError('Use exactly one documented command per turn. No shell chaining.')
+    if a[0]=='render_first_frame':
+        a[0]='run_blender'
     env={'PATH':str(Path(sys.executable).parent)+':/usr/bin:/bin','VCSFT_PYTHON':sys.executable,
          'VCSFT_HARNESS':json.dumps(harness),'LANG':'C.UTF-8','PYTHONSAFEPATH':'1','PYTHONNOUSERSITE':'1',
          'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':os.environ['TMPDIR'],'HOME':os.environ['HOME']}

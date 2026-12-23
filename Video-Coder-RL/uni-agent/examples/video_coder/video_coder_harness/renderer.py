@@ -2,6 +2,17 @@
 import os
 from pathlib import Path
 import time
+def enable_cuda(bpy):
+    prefs=bpy.context.preferences.addons['cycles'].preferences
+    prefs.compute_device_type='CUDA'
+    devices=prefs.get_devices_for_type('CUDA')
+    for device in devices:
+        device.use=device.type=='CUDA'
+    names=[device.name for device in devices if device.type=='CUDA' and device.use]
+    if not names:
+        raise RuntimeError('GPU requested but Cycles detected no CUDA device')
+    return names
+
 def setup(s,h,mode):
     short=mode=='preflight'
     preview=mode=='preview'
@@ -13,7 +24,7 @@ def setup(s,h,mode):
     r.fps=h['fps']
     r.fps_base=1.0
     r.engine='CYCLES'
-    c.device='CPU'
+    c.device=h.get('render_device','CPU')
     c.samples=1 if short else h[mode+'_samples']
     c.max_bounces=h['max_bounces']
     c.use_adaptive_sampling=False
@@ -59,14 +70,14 @@ def render(bpy,s,h,mode,dest,expected):
     if bpy.context.scene!=s or not s.camera: raise ValueError('Active scene must have a camera')
     if settings(s)!=expected: raise ValueError('Do not override the harness rendering settings')
     actual=setup(s,h,mode)
-    if actual!=expected or actual['device']!='CPU' or actual['engine']!='CYCLES': raise RuntimeError('invalid profile')
+    if actual!=expected or actual['device']!=h.get('render_device','CPU') or actual['engine']!='CYCLES': raise RuntimeError('invalid profile')
     dest=Path(dest)
     start=time.monotonic()
     frames=[]
     if mode=='preview':
         count=h['preview_frames']
-        frames=[1+round(i*(s.frame_end-1)/(count-1)) for i in range(count)]
-        for i in range(1,s.frame_end+1):
+        frames=[1] if count==1 else [1+round(i*(s.frame_end-1)/(count-1)) for i in range(count)]
+        for i in range(1,frames[-1]+1):
             s.frame_set(i)
             if i not in frames: continue
             s.render.filepath=str(dest/f'frame-{i:03}.jpg')

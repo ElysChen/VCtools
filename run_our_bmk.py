@@ -60,7 +60,7 @@ def publish(d,task,cfg,rc):
                 (td/'final_script.py',final/'main.py')),'Script changed')
     h=cfg['harness']
     s=report['settings']
-    require(s['engine']=='CYCLES' and s['device']=='CPU' and s['oidn']==h['oidn'] and
+    require(s['engine']=='CYCLES' and s['device']==h.get('render_device','CPU') and s['oidn']==h['oidn'] and
          s['denoiser']=='OPENIMAGEDENOISE' and not s['denoising_gpu'] and
          s['spp']==h['final_samples'] and s['bounces']==h['max_bounces'] and s['threads']==h['threads'],
          'Render configuration mismatch')
@@ -74,33 +74,79 @@ def publish(d,task,cfg,rc):
     require(file_sha256(tmp)==file_sha256(source),'Copy mismatch')
     tmp.rename(dest)
 
-def main():
-    ap=argparse.ArgumentParser()
-    ap.add_argument('--run-id',required=True)
-    ap.add_argument('ids',nargs='+',choices=[f'{n:02}' for n in range(1,9)])
-    a=ap.parse_args()
-    require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}',a.run_id) and len(a.ids)==len(set(a.ids)),'Bad run or IDs')
-    require(Path(sys.prefix)==R/'envs/vcColor' and os.environ.get('OPENAI_API_KEY'),'Check vcColor and API configuration')
+def configure_api(qwen):
+    gpt_key=os.environ.pop('GPT_API_KEY','')
+    qwen_key=os.environ.pop('QWEN_API_KEY','')
+    if qwen:
+        require(qwen_key,'Set QWEN_API_KEY')
+        os.environ['GPT_API_BASE']=os.environ.get('QWEN_API_BASE','http://127.0.0.1:18227/v1')
+        os.environ['VC_MODEL']='openai/'+os.environ.get('QWEN_MODEL','Qwen3.8-27B').removeprefix('openai/')
+    else:
+        require(gpt_key,'Set GPT_API_KEY')
     endpoint=os.environ.get('GPT_API_BASE','').strip().rstrip('/')
     url=urlsplit(endpoint)
-    require(url.scheme=='https' and url.hostname and url.username is None and url.password is None
+    local=qwen and url.scheme=='http' and url.hostname in ('127.0.0.1','::1','localhost')
+    require((url.scheme=='https' or local) and url.hostname and url.username is None and url.password is None
             and not url.query and not url.fragment and not re.search(r'[\s\\]',endpoint)
             and (url.port is None or url.port>0),
-            'Use a trusted HTTPS API base without credentials, query or fragment')
+            'Use a trusted HTTPS API base without credentials, query or fragment (loopback HTTP only with --qwen)')
     os.environ['GPT_API_BASE']=endpoint
     require(re.fullmatch(r'openai/[A-Za-z0-9][A-Za-z0-9._:/-]*',os.environ.get('VC_MODEL','')),
             'Set VC_MODEL to openai/<model-id>')
+    return qwen_key if qwen else gpt_key
+
+def main():
+    ap=argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument('--gpu',action='store_true',help='Require Cycles CUDA rendering (default: CPU)')
+    ap.add_argument('--preflight-only',action='store_true',help='Test Blender without model calls or samples')
+    ap.add_argument('--reconstruction-only',action='store_true',help='Run only static first-frame reconstruction')
+    ap.add_argument('--qwen',action='store_true',help='Use Qwen Responses API (QWEN_API_KEY, QWEN_API_BASE, QWEN_MODEL)')
+    stages=('enhance','plan','code','repair','preview','finish')
+    for stage in stages:
+        ap.add_argument(f'--{stage}-effort',choices=('low','medium','xhigh'),help=f'Qwen reasoning effort: {stage}')
+    ap.add_argument('--run-id')
+    ap.add_argument('ids',nargs='*')
+    a=ap.parse_args()
+    if a.reconstruction_only and a.preflight_only:
+        ap.error('Choose either reconstruction or preflight')
+    gpu_options=dict(render_device='GPU',cuda_visible_devices=os.getenv('CUDA_VISIBLE_DEVICES')) if a.gpu else {}
+    if a.preflight_only:
+        os.environ.update(VC_MODEL='openai/preflight',GPT_API_BASE='http://127.0.0.1')
+        harness=g.load_config(V/'configs/teacher.yaml',[V/'configs/gpt_local.yaml'])['harness']
+        print(json.dumps(g.blender_preflight({**harness,**gpu_options}),indent=2))
+        return
+    if not a.run_id or not a.ids or any(not re.fullmatch('0[1-8]',sample) for sample in a.ids):
+        ap.error('Provide --run-id and sample IDs 01 to 08')
+    efforts={stage:getattr(a,stage+'_effort') for stage in stages if getattr(a,stage+'_effort')}
+    if efforts and not a.qwen:
+        ap.error('Stage effort flags require --qwen')
+    require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}',a.run_id) and len(a.ids)==len(set(a.ids)),'Bad run or IDs')
+    require(Path(sys.prefix)==R/'envs/vcColor','Check vcColor environment')
+    key=configure_api(a.qwen)
     os.environ['VC_OPENVID_ROOT']=str(benchmark_root())
-    key=os.environ.pop('OPENAI_API_KEY')
     base=R/'our_bmk'/a.run_id
     require(base.resolve()==base,'Unexpected output location')
     require(not base.exists(),'Use a fresh run ID')
     base.mkdir(exist_ok=False)
-    cfg=g.load_config(V/'configs/teacher.yaml',[V/'configs/gpt_local.yaml'])
-    fp=g.fingerprint(cfg)
-    marker=base/'preflight.json'
-    report=g.blender_preflight(cfg['harness'])
-    save(marker,dict(fingerprint=fp,report=report))
+    overlays=[V/'configs/gpt_local.yaml']
+    if a.gpu:
+        gpu_config=base/'gpu.json'
+        save(gpu_config,{'harness':gpu_options})
+        overlays.append(gpu_config)
+    if a.qwen:
+        overlays.append(V/'configs/qwen_local.yaml')
+    if efforts:
+        policy=base/'stage_efforts.json'
+        save(policy,{'stage_efforts':efforts})
+        overlays.append(policy)
+    cfg=g.load_config(V/'configs/teacher.yaml',overlays)
+    if a.reconstruction_only:
+        os.environ['OPENAI_API_KEY']=key
+    else:
+        fp=g.fingerprint(cfg)
+        marker=base/'preflight.json'
+        report=g.blender_preflight(cfg['harness'])
+        save(marker,dict(fingerprint=fp,report=report))
     failures=[]
     for n in a.ids:
         d=base/n
@@ -110,8 +156,16 @@ def main():
             tasks=d/'tasks.json'
             save(tasks,[benchmark_record(n)])
             task,=load_tasks(tasks,benchmark=True)
+            if a.reconstruction_only:
+                task_dir=g.task_dir_for(d/'run',task.id)
+                (task_dir/'workspace').mkdir(parents=True)
+                summary={}
+                submitted=g.reconstruct(task,cfg,task_dir,g.CallBudget(0),summary)
+                require(submitted, f"Reconstruction failed: {summary.get('exit_status')}")
+                print('RECONSTRUCTED',n,task_dir,flush=True)
+                continue
             cmd=[sys.executable,'-B','-u','-m','video_coder_harness.generate','--tasks',str(tasks),
-              '--output',str(d/'run'),'--overlay',str(V/'configs/gpt_local.yaml'),'--workers','1',
+              '--output',str(d/'run'),*[arg for path in overlays for arg in ('--overlay',str(path))],'--workers','1',
               '--benchmark','--batch-preflight',str(marker)]
             env={k:os.environ[k] for k in ('HOME','TMPDIR','XDG_CACHE_HOME','VC_COLOR_ROOT','VC_OPENVID_ROOT','GPT_API_BASE','VC_MODEL','PATH','PYTHONPATH',
               'PYTHONDONTWRITEBYTECODE','PYTHONNOUSERSITE','PYTHONSAFEPATH','LITELLM_LOCAL_MODEL_COST_MAP',

@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
 from pathlib import Path
 
 import yaml
@@ -84,7 +85,9 @@ class BudgetedModel:
     retry loop stops at once instead of backing off and retrying a refused request.
     """
 
-    def __init__(self, model, budget: CallBudget):
+    def __init__(self, model, budget: CallBudget, efforts=None):
+        self.efforts = efforts or {}
+        self.stage = 'plan'
         self._model = model
         self._budget = budget
         self.requests = 0
@@ -99,10 +102,25 @@ class BudgetedModel:
             if isinstance(getattr(model, "abort_exceptions", None), list):
                 model.abort_exceptions = [*model.abort_exceptions, BudgetExhausted]
 
+    def _request(self, stage, method, messages, **kwargs):
+        if stage not in self.efforts:
+            return method(messages, **kwargs)
+        config = self._model.config
+        original = config.model_kwargs
+        options = dict(original)
+        options.pop('reasoning_effort', None)
+        options['reasoning'] = dict(options.get('reasoning') or {}, effort=self.efforts[stage])
+        config.model_kwargs = options
+        try:
+            logging.info('Qwen stage=%s effort=%s', stage, self.efforts[stage])
+            return method(messages, **kwargs)
+        finally:
+            config.model_kwargs = original
+
     def description_request(self, messages, stats):
         self._budget.take()
         stats['n_requests']+=1
-        return self._model.describe(messages)
+        return self._request('enhance', self._model.describe, messages)
 
     @staticmethod
     def recoverable(exc):
@@ -118,7 +136,10 @@ class BudgetedModel:
         self.last_turn_start=self.requests
         if not self._wraps_inner:  # models without an HTTP layer (deterministic test models)
             self._charge()
-        return self._model.query(messages, **kwargs)
+        stage = self.stage
+        if self.efforts and messages and messages[-1].get('extra', {}).get('interrupt_type') == 'FormatError':
+            stage = 'repair'
+        return self._request(stage, self._model.query, messages, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self._model, name)
@@ -211,6 +232,7 @@ def template_vars(cfg: dict) -> dict:
         "visual_feedback": bool(h.get("visual_feedback")),
         "vc_tools_documentation": document(cfg['vc_tools']['documentation']),
         "initial_turn_budget": first_turn(cfg['agent']),
+        "reconstruction": bool(h.get('reconstruction')),
         "finish_turns": cfg['agent']['finish_turns'],
         "reserve_turns": cfg['agent']['reserve_turns'],
         "interaction_limit": cfg["agent"]["step_limit"],
@@ -357,7 +379,7 @@ def audit(task,cfg,task_dir,traj,stats=None):
             and user['content']==[
                 dict(type='input_text',text=prompts['instance_template']),
                 dict(type='input_text',text='image 1: '+DEFAULT_REFERENCE_CAPTION),
-                dict(type='input_image',image_url=image_data_url(task.images[0]))],'Input mismatch')
+                dict(type='input_image',image_url=image_data_url(task.images[0]),detail='auto')],'Input mismatch')
     used=0
     can_submit=False
     previews={p['call_id']:p for p in traj['extensions']['previews']}
@@ -426,6 +448,44 @@ def audit(task,cfg,task_dir,traj,stats=None):
                 turns=used,actions=len(calls),results=len(calls)-1,submission=pending[0],
                 script_sha256=last['script_sha256'],preview_settings=last['settings'])
 
+def reconstruct(task, cfg, task_dir, budget, summary):
+    workspace = task_dir / 'workspace'
+    path = task_dir / 'reconstruction_traj.json'
+    harness = dict(cfg['harness'], reconstruction=True, preview_frames=1)
+    options = cfg['agent'] | cfg['reconstruction']
+    stage = dict(cfg, agent=options, harness=harness)
+    model_cfg = deepcopy(cfg['model'])
+    model_cfg['format_error_template'] = model_cfg['format_error_template'].replace(
+        'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT', 'FIRST_FRAME_COMPLETE')
+    model = BudgetedModel(get_model(config=model_cfg), budget, cfg.get('stage_efforts'))
+    environment = dict(cfg['environment'], cwd=str(workspace))
+    environment['env'] = agent_env_vars(environment.get('env', {}), harness)
+    agent = GuardedAgent(model, get_environment(environment, default_type='local'), **options,
+                         reconstruction_image=task.images[0], harness_markers=harness_markers(harness),
+                         workdir=str(workspace.resolve()), output_path=path)
+    started = time.monotonic()
+    try:
+        info = agent.run(task=task.prompt, reference_images=task.images, **template_vars(stage))
+        summary['exit_status'] = info.get('exit_status')
+        if summary['exit_status'] != 'Submitted' or not agent.can_submit():
+            return False
+        snapshot = task_dir / 'reconstructed_main.py'
+        shutil.copyfile(workspace / 'main.py', snapshot)
+        summary['script_sha256'] = file_sha256(snapshot)
+        return summary['script_sha256'] == agent.preview_hash
+    except Exception as exc:
+        summary['exit_status'] = type(exc).__name__
+        raise
+    finally:
+        summary.update(n_calls=agent.n_calls, n_requests=model.requests,
+                       seconds=round(time.monotonic()-started, 3), preview_count=len(agent.previews),
+                       mse_history=[item['mse'] for item in agent.previews if 'mse' in item],
+                       comparisons=[f"workspace/{item['directory']}/comparison.png"
+                                    for item in agent.previews if 'mse' in item])
+        agent.save(path)
+        (task_dir / 'reconstruction.json').write_text(json.dumps(summary, indent=2))
+
+
 def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progress=None) -> dict:
     task_dir = task_dir_for(run_dir, task.id)
     workspace = task_dir / "workspace"
@@ -442,21 +502,26 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     env_cfg["cwd"] = str(workspace)
     env_cfg["env"] = agent_env_vars(env_cfg.get("env", {}), cfg["harness"])
     env = get_environment(env_cfg, default_type="local")
-    model = BudgetedModel(get_model(config=dict(cfg["model"])), budget)
+    model = BudgetedModel(get_model(config=deepcopy(cfg["model"])), budget, cfg.get('stage_efforts'))
+    reconstruction = {'n_requests': 0}
     stats=enhancement.stats(cfg['model']['model_name'])
     started = time.monotonic()
     if progress is not None:
-        progress.update(model=model, stats=stats, started=started)
+        progress.update(model=model, stats=stats, started=started, reconstruction=reconstruction)
     agent_start = agent = None
     error = None
     try:
         if versions()!=cfg['artifacts']:
             raise ValueError('Artifacts changed before generation')
-        candidate = enhancement.enhance(cfg, task, model, stats)
-        if input_hash(task)!=inputs:
-            raise ValueError('Input changed during enhancement')
-        effective = save_enhancement(task_dir, task, stats, candidate)
-        enhancement.bind(stats,effective,render_prompts(cfg,task,effective))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            scene = pool.submit(reconstruct, task, cfg, task_dir, budget, reconstruction)
+            candidate = enhancement.enhance(cfg, task, model, stats)
+            effective = save_enhancement(task_dir, task, stats, candidate)
+            enhancement.bind(stats,effective,render_prompts(cfg,task,effective))
+            if not scene.result():
+                raise ValueError('First frame was not successfully previewed and submitted')
+        if input_hash(task)!=inputs or file_sha256(workspace/'main.py')!=reconstruction['script_sha256']:
+            raise ValueError('Input or reconstruction changed before animation')
         agent_start=time.monotonic()
         agent = GuardedAgent(model, env, **cfg["agent"], harness_markers=harness_markers(cfg["harness"]),
                              workdir=str(workspace.resolve()), output_path=traj_path)
@@ -499,10 +564,11 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     else:
         status='rejected'
     judge_calls = (judgement or {}).get("n_calls", 0)
-    attempts=stats['n_requests']+model.requests+judge_calls
+    attempts=stats['n_requests']+model.requests+judge_calls+reconstruction['n_requests']
     result = {
         "task_id": task.id,
         "enhancement": stats,
+        "reconstruction": reconstruction,
         "requests_this_attempt": attempts,
         "status": status,
         "exit_status": exit_status,
@@ -545,7 +611,7 @@ def crash_result(run_dir: Path, task: Task, exc: Exception, cfg: dict, progress=
     progress=progress or {}
     stats=progress.get('stats',enhancement.stats(cfg['model']['model_name']))
     attempts=getattr(progress.get('model'),'requests',0)
-    total=attempts+stats['n_requests']
+    total=attempts+stats['n_requests']+progress.get('reconstruction',{}).get('n_requests',0)
     elapsed=time.monotonic()-progress['started'] if 'started' in progress else 0.0
     result = {
         "task_id": task.id, "status": "error", "exit_status": "HarnessError", "error": type(exc).__name__,

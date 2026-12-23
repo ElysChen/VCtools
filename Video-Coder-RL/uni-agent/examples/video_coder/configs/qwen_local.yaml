@@ -1,0 +1,3 @@
+model:
+  model_kwargs:
+    reasoning_effort: medium

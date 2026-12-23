@@ -34,7 +34,7 @@ def clean(data):
             if secret: data=data.replace(secret,'[redacted]')
     return data
 
-TOOLS = ("run_blender", "check_script")
+TOOLS = ("run_blender", "check_script", "render_first_frame")
 # Shell-level rules: applied to the command with here-document bodies removed, so the Python written into main.py
 # (comments like "frame -> /tmp", "x > 0") is not mistaken for shell redirections or commands.
 _INSPECT = re.compile(rf"^\s*(?:sudo\s+)?(?:type|which|command\s+-v|cat|less|more|head|tail|sed|awk|file|readlink|"
@@ -158,6 +158,7 @@ REPEAT_WARNING = ("\n\nWARNING: this is the {n}th consecutive near-identical com
 
 
 class GuardedAgentConfig(AgentConfig):
+    reconstruction_image: str = ''
     finish_turns: int = 10
     reserve_turns: int = 4
     repeat_warn: int = 3
@@ -263,13 +264,18 @@ class GuardedAgent(DefaultAgent):
             if not isinstance(cmd,str): raise ValueError('Expected a string command')
             reason=harness_violation(cmd,self.config.harness_markers,self.config.workdir)
             if reason: raise ValueError(reason)
-            if cmd.strip()=='echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT':
+            reference=self.config.reconstruction_image
+            submit='echo FIRST_FRAME_COMPLETE' if reference else 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'
+            if cmd.strip()==submit:
                 if not self.can_submit(): raise ValueError('Preview the current main.py successfully before submitting.')
                 raise Submitted({'role':'exit','content':'','extra':{'exit_status':'Submitted','submission':''}})
-            preview=cmd.split()==['run_blender','main.py']
+            preview=cmd.split()==['render_first_frame' if reference else 'run_blender','main.py']
             if preview:
                 self.preview_hash=self.preview_library=None
             rc,out,detail=allowed_command(cmd,wd,json.loads(self.env.config.env['VCSFT_HARNESS']),self.env.config.timeout)
+            if reference and 'directory' in detail:
+                from .first_frame import feedback
+                out=feedback(reference,wd/detail['directory'],out,detail)
             meta.update(detail)
             if preview or 'directory' in detail:
                 self.preview_hash=before if rc==0 and detail.get('ok') and detail.get('script_sha256')==before else None
@@ -311,6 +317,15 @@ class GuardedAgent(DefaultAgent):
             if self.config.repeat_stop and self._repeats >= self.config.repeat_stop:
                 stop = True
         tv = self.get_template_vars(turn_budget=self.next_budget())
+        if getattr(self.model, 'efforts', None):
+            if not outputs or any(output['returncode'] for output in outputs):
+                self.model.stage = 'repair'
+            elif self.config.step_limit and self.config.step_limit - self.n_calls <= self.config.reserve_turns:
+                self.model.stage = 'finish'
+            elif actions[0]['command'].split() in (['run_blender','main.py'],['render_first_frame','main.py']):
+                self.model.stage = 'preview'
+            else:
+                self.model.stage = 'code'
         added = self.add_messages(*self.model.format_observation_messages(message, outputs, tv))
         if stop:
             raise LimitsExceeded({"role": "exit", "content": "RepeatedActions",

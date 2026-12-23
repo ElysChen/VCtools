@@ -224,7 +224,7 @@ def enhance(cfg, task, model, data):
                 "role": "user",
                 "content": [
                     {"type": "input_text", "text": task.prompt},
-                    {"type": "input_image", "image_url": image_data_url(task.images[0])},
+                    {"type": "input_image", "image_url": image_data_url(task.images[0]), "detail": "auto"},
                 ],
             },
         ]

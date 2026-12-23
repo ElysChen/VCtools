@@ -136,7 +136,7 @@ class VisualResponseModel(ReferenceImagesMixin, LitellmResponseModel):
         parts = []
         for k, image in enumerate(images, 1):
             parts += [{"type": "input_text", "text": f"image {k}: {image['caption']}"},
-                      {"type": "input_image", "image_url": image["url"]}]
+                      {"type": "input_image", "image_url": image["url"], "detail": "auto"}]
         return parts
 
     def format_observation_messages(self, message: dict, outputs: list[dict], template_vars: dict | None = None) -> list[dict]:
@@ -147,7 +147,7 @@ class VisualResponseModel(ReferenceImagesMixin, LitellmResponseModel):
                 continue
             parts = []
             for k, (caption, url) in enumerate(imgs, 1):
-                parts += [{"type": "input_text", "text": _caption(k, caption)}, {"type": "input_image", "image_url": url}]
+                parts += [{"type": "input_text", "text": _caption(k, caption)}, {"type": "input_image", "image_url": url, "detail": "auto"}]
             if msg.get("type") == "function_call_output":
                 msg["output"] = [{"type": "input_text", "text": msg["output"]}, *parts]
             elif msg.get("type") == "message":

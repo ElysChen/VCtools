@@ -6,7 +6,7 @@ unset CDPATH
 R="$(/usr/bin/dirname -- "$(/usr/bin/realpath -e -- "$0")")"
 for name in $(compgen -e); do
     case "$name" in
-        GPT_API_KEY|GPT_API_BASE|VC_MODEL|VC_OPENVID_ROOT) ;;
+        GPT_API_KEY|GPT_API_BASE|VC_MODEL|VC_OPENVID_ROOT|QWEN_API_KEY|QWEN_API_BASE|QWEN_MODEL|CUDA_VISIBLE_DEVICES) ;;
         *) export -n "$name" ;;
     esac
 done
@@ -18,14 +18,6 @@ for dir in "$E" "$R/envs/blender-libs" "$B"/{home,tmp,cache,processes} "$R/our_b
     [[ -d "$dir" && "$(realpath -e -- "$dir")" == "$dir" ]] || { echo "Unexpected directory: $dir" >&2; exit 1; }
 done
 [[ "$(realpath -e -- "$E/bin/python")" == "$E"/bin/* ]] || exit 1
-if [[ "${1:-}" != --help && "${1:-}" != -h ]]; then
-    : "${GPT_API_KEY:?Set GPT_API_KEY in this session first}"
-    : "${GPT_API_BASE:?Set GPT_API_BASE to your trusted HTTPS endpoint}"
-    : "${VC_MODEL:?Set VC_MODEL to openai/<model-id>}"
-fi
-export OPENAI_API_KEY="${GPT_API_KEY:-}"
-unset GPT_API_KEY
-export GPT_API_BASE VC_MODEL
 export VC_COLOR_ROOT="$R"
 export HOME="$B/home" TMPDIR="$B/tmp" XDG_CACHE_HOME="$B/cache"
 export PATH="$E/bin:/usr/bin:/bin" PYTHONPATH="$R/Video-Coder-RL/uni-agent/examples/video_coder"

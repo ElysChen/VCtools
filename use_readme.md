@@ -98,6 +98,35 @@ PY
 - 每个编号在同一批次只能出现一次。启动后先做一次 4 帧合成预检，再依次打印 `START` 和 `ACCEPTED` 或 `FAILED`。认证失败等错误可能提前结束批次。
 - 成功示例的视频位于 `our_bmk/demo_01/01/output.mp4`。已有批次目录不会被复用。
 
+### 使用 Qwen（可选）
+
+`--qwen` 连接已启动的视觉版 vLLM，不启动模型或建立隧道。服务需支持 Responses API、图片和工具调用。默认使用 `Qwen3.8-27B`、`medium` 推理强度和本机转发地址 `http://127.0.0.1:18227/v1`。同机直连时将端口换为 `18027`。仅此模式允许回环地址使用 HTTP，远程地址仍须 HTTPS。
+
+以下示例使用同级的部署目录和样本目录；也可自行提供 `QWEN_API_KEY`，不会回退到 GPT 密钥。
+
+```bash
+(
+  set -eu
+  QWEN_API_KEY="$(cat ../qwen_serve/.key)"
+  export QWEN_API_KEY QWEN_MODEL=Qwen3.8-27B
+  export QWEN_API_BASE=http://127.0.0.1:18227/v1
+  export VC_OPENVID_ROOT="$(realpath -e ../openvid_samples)"
+  bash run_our_bmk.sh --qwen --run-id "qwen_$(date +%Y%m%d_%H%M%S)" 01
+)
+```
+
+仅测首帧时，在上面的环境变量生效后用 `bash test_reconstruction.sh --qwen 01` 代替完整运行命令。样本必填（01–08，可多选），自动生成运行 ID。省略 `--qwen` 使用 GPT 配置；默认 CPU，`--gpu` 使用 CUDA。只执行重建，不跑提示词增强、视频预检、动画或最终视频渲染。
+
+可在 `--qwen` 后按需指定各阶段强度（`low`、`medium`、`xhigh`，未指定沿用 `medium`）。`low` 不是关闭思考。沿用上面的环境变量：
+
+```bash
+bash run_our_bmk.sh --qwen --run-id "staged_$(date +%Y%m%d_%H%M%S)" \
+  --enhance-effort medium --plan-effort xhigh --code-effort medium \
+  --repair-effort low --preview-effort medium --finish-effort low 01
+```
+
+`enhance` 是首帧和提示词增强，`plan` 是 Agent 首轮。后续按上一轮结果选择：工具或格式错误用 `repair`，进入预留轮次用 `finish`，成功预览后用 `preview`，其他轮次用 `code`。阶段按此顺序优先匹配，不预判下一条命令。提交后渲染不调用模型。批次目录的 `stage_efforts.json` 记录本次覆盖项。
+
 ## 4. 从输入到输出
 
 顶层的 `run_our_bmk.sh` 准备项目私有运行环境，`run_our_bmk.py` 负责串行调度和最终发布。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
@@ -114,7 +143,8 @@ PY
 
 | 默认设置 | 参数 |
 |---|---|
-| 编程预算 | 100 轮，交互限时 10,800 秒。剩余 10 轮时优先收尾，剩余 4 轮时优先提交可用版本。 |
+| 首帧重建预算 | 40 轮，剩余 6 轮收尾，剩余 2 轮优先提交。与提示词增强并行，不占动画轮次。 |
+| 动画预算 | 100 轮，交互限时 10,800 秒。剩余 10 轮时优先收尾，剩余 4 轮时优先提交可用版本。 |
 | 预览 | 8 张 416×240 图像，4 samples，限时 1,200 秒。 |
 | 终渲 | 832×480，16 FPS，80 帧，16 samples，限时 7,200 秒。 |
 | 渲染器 | Cycles CPU，8 线程，OIDN CPU 降噪，最大 4 次反弹。 |
@@ -128,7 +158,9 @@ PY
 | 样例目录的 `run.log`、`run/summary.json` | 执行日志、请求次数和验收状态。失败时先查看这两份文件。 |
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
-| 任务目录的 `traj.json` | 编程回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
+| 任务目录的 `reconstruction_traj.json`、`reconstruction.json` | 重建轨迹、轮次和 MSE 历史。`comparisons` 按预览顺序记录相对路径，与 `mse_history` 一一对应。每次有图的预览保存 `comparison.png`（左至右：缩放到预览尺寸的原图、重建图、绝对 RGB 差值图）和 `difference.png`。拼图只作日志，不额外发给模型。 |
+| 任务目录的 `reconstructed_main.py` | `echo FIRST_FRAME_COMPLETE` 提交已预览版本后的快照。两分支完成后，动画直接编辑原 `workspace/main.py`；首帧未成功提交则不进入动画。 |
+| 任务目录的 `traj.json` | 动画回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
 | 任务目录的 `workspace/previews/` | 各次预览的图片和报告。 |
 | 任务目录的 `final_script.py`、`final_run/report.json` | 脚本快照和独立终渲报告。存在脚本快照不代表已发布成片。 |
 

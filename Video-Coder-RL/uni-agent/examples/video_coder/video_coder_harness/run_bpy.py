@@ -1,4 +1,4 @@
-"""CPU Cycles runner under the project-only bpy interpreter."""
+"""Cycles runner under the project-only bpy interpreter."""
 import json
 import os
 import runpy
@@ -103,11 +103,22 @@ def main():
         cpus=sorted(os.sched_getaffinity(0))
         os.sched_setaffinity(0,cpus[:h['threads']])
         # Apply before importing bpy so all worker threads inherit the restrictions.
-        isolate([script,here,Path(sys.prefix).parent/'blender-libs'],[dest,result_path.parent,Path.home()])
+        read_paths=[script,here,Path(sys.prefix).parent/'blender-libs']
+        write_paths=[dest,result_path.parent,Path.home()]
+        gpu=h.get('render_device')=='GPU'
+        if gpu:
+            if h.get('cuda_visible_devices') is not None:
+                os.environ['CUDA_VISIBLE_DEVICES']=h['cuda_visible_devices']
+            read_paths.extend(['/proc/driver/nvidia','/sys/bus/pci/devices','/usr/local/nvidia/lib64'])
+            write_paths.extend(['/dev/nvidiactl','/dev/nvidia-uvm',*Path('/dev').glob('nvidia[0-9]*')])
+        isolate(read_paths,write_paths)
         import bpy
         import vc_tools
         verify_library(vc_tools, h["vc_tools_sha256"])
         bpy.ops.wm.read_factory_settings(use_empty=False)
+        if gpu:
+            from renderer import enable_cuda
+            result['cuda_devices']=enable_cuda(bpy)
         install_guards(bpy)
         s=bpy.context.scene
         profile=setup(s,h,mode)

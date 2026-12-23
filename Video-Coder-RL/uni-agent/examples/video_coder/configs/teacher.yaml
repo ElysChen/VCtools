@@ -65,6 +65,13 @@ environment:
     PIP_PROGRESS_BAR: "off"
     TQDM_DISABLE: "1"
 
+reconstruction:
+  step_limit: 40
+  finish_turns: 6
+  reserve_turns: 2
+  system_template: |
+    You are a Blender first-frame reconstruction specialist. Match the reference with a static procedural 3D scene. Keep movable subjects independently controllable for a later animation agent. Use exactly one restricted bash tool call per response. Prefer documented vc_tools operations.
+
 agent:
   finish_turns: 10
   reserve_turns: 4
@@ -78,14 +85,21 @@ agent:
     You are a Blender technical artist, animator and Python programmer. Reconstruct a coherent colored 3D scene from a reference image and text. Use procedural geometry, materials, lighting and animation. Work through exactly one bash tool call per response. You have a limited command interface, not a general terminal. Prefer documented vc_tools functions when they fit the task. Preserve enough turns to preview and submit a renderable scene.
   instance_template: |
     ## Task
-    Write one Blender {{ blender_version }} scene script named main.py. The goal is a convincing 3D reconstruction with plausible movement. Preserve the layout, scale relationships, occlusions, proportions, silhouette, material colors, lighting, perspective and framing of the attached image at frame 1. Use the image for the opening composition and the description for intended events. Treat estimated anchors and proposed timing as adjustable guidance.
+    {% if reconstruction %}
+    Create a static Blender {{ blender_version }} main.py matching the attached reference. Use the original text only to resolve ambiguity and identify movable parts. Do not animate or depict later events.
+    {% else %}
+    Inspect the existing reconstructed main.py before editing. Animate it in place in Blender {{ blender_version }}; do not start over. Preserve frame 1 camera, lighting, geometry, materials, contacts and placement. Use the description for intended events and the reference for opening composition. Treat estimated anchors and timing as adjustable guidance.
+    {% endif %}
     <scene_description>
     {{ task }}
     </scene_description>
 
     ## Script contract
-    Use bpy in a factory scene. Delete default objects, build the scene from scratch, create a camera and set scene.camera. Build the complete scene in main.py using the documented project library and permitted Blender APIs. Import the library with import vc_tools as vc. Do not copy library implementations or modify import paths. Use actual 3D meshes and curves. Build procedural materials with Blender 4.5 shader nodes, use appropriate roughness, transparency, highlights and shadows. Keep objects recognizable at preview size. Pay attention to contacts, anatomy, silhouettes and occlusion. Avoid intersections unless justified. Use reasonable geometry density, reuse meshes and materials and keep evaluated faces below about 500k. Avoid unnecessary heavy volumetrics, simulations, subdivision or motion blur. Seed any randomness.
-    The scene starts with frame_start=1, frame_end={{ frame_count }}, frame_step=1 and fps={{ fps }}. Fit all action into {{ frame_count/fps }} seconds, including the final pose. Use keyframes, constraints or shape keys. Animate the camera only as needed. Use a real animated scene that reads clearly across the frame range. Do not use frame handlers, drivers executing arbitrary code, external assets, files, reference image textures, image planes, projections or add-ons.
+    Each execution starts in a factory scene. The complete main.py must delete default objects, build the scene, create a camera and set scene.camera. Use the documented project library and permitted Blender APIs. Import the library with import vc_tools as vc. Do not copy library implementations or modify import paths. Use actual 3D meshes and curves. Build procedural materials with Blender 4.5 shader nodes, use appropriate roughness, transparency, highlights and shadows. Keep objects recognizable at preview size. Pay attention to contacts, anatomy, silhouettes and occlusion. Avoid intersections unless justified. Use reasonable geometry density, reuse meshes and materials and keep evaluated faces below about 500k. Avoid unnecessary heavy volumetrics, simulations, subdivision or motion blur. Seed any randomness.
+    {% if not reconstruction %}
+    The scene starts with frame_start=1, frame_end={{ frame_count }}, frame_step=1 and fps={{ fps }}. Fit all action into {{ frame_count/fps }} seconds, including the final pose. Use keyframes, constraints or shape keys. Animate the camera only as needed. Use a real animated scene that reads clearly across the frame range.
+    {% endif %}
+    Do not use frame handlers, drivers executing arbitrary code, external assets, files, reference image textures, image planes, projections or add-ons.
     Allowed imports: bpy, bmesh, mathutils, mathutils.geometry, mathutils.noise, mathutils.bvhtree, mathutils.kdtree, bpy_extras.object_utils, math, random, itertools, functools, collections, colorsys, statistics, array, bisect, operator, string, re, time, copy, vc_tools (only import vc_tools as vc). No other imports. No open, exec, eval, system calls, filesystem access, loading or saving, installing, network or inspecting the environment.
     The harness owns Cycles CPU rendering, OIDN, color management, frame range, encoding and {{ resolution[0] }}x{{ resolution[1] }} H.264 output. Leave those settings untouched. Do not call render or configure output. Camera, lights, world, geometry, materials and actions are your responsibility. Finish the script with the scene ready to render.
 
@@ -98,6 +112,16 @@ agent:
     - Inspect with nl -ba main.py, wc -l main.py, cat main.py, or sed -n '10,45p' main.py. Use nl -ba main.py START END to view an inclusive range with current file line numbers, including blank lines. Example: nl -ba main.py 239 257. Long output is truncated. Use ranges.
     - Replace an inclusive line range with one or more literal lines: sed -i '10,12cNEW CODE' main.py (literal newline characters are allowed within the quoted replacement). Delete with sed -i '10,12d' main.py. Only c and d are supported for editing. Successful sed -i edits report the original range, lines removed and inserted, the signed offset for subsequent lines and the new file length. You can always rewrite with a heredoc.
     - check_script main.py inspects syntax, allowed imports and required scene structure. Fix all errors.
+    {% if reconstruction %}
+    - render_first_frame main.py renders only frame 1. Inspect the original, preview, absolute RGB difference and normalized MSE together.
+    - echo FIRST_FRAME_COMPLETE submits the current successfully previewed script.
+
+    ## Reconstruction workflow
+    {{ initial_turn_budget }} Each response costs one turn. Follow the latest turn_budget.
+    Establish camera, framing and relative layout first. Check the script and render early. Compare silhouettes, depth, contacts and occlusions, then materials, colors, lighting and shadows.
+    Bright difference regions indicate larger errors. Check camera and scale for widespread edge offsets; check materials or lighting for interior differences. Fix the most important visible discrepancy and render again after every edit. Compare with previous previews; undo regressions. Lower MSE is preferable but never sacrifice recognizable geometry or visual fidelity just to reduce MSE.
+    Submit early when convincing and can_submit is true. With {{ finish_turns }} or fewer turns left, stop optional refinements and prioritize critical fixes and a valid preview. With {{ reserve_turns }} or fewer turns left, submit immediately if possible; otherwise preview now if at least two turns remain and submit on success. Never submit an unverified version.
+    {% else %}
     - run_blender main.py runs the current script from scratch with CPU Cycles. You receive a report and {{ preview_frames }} evenly spaced colored preview images including frame 1 and the last frame. These are your own renders. The final video will be rendered at higher resolution and sampling after submission.
     - echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT submits the last successfully previewed script. No further actions are possible after submission.
 
@@ -115,9 +139,8 @@ agent:
        repeated static details that can share a mesh. Write custom code
        for the parts that define this particular scene.
 
-    3. Build a complete first version in main.py. Establish the camera,
-       primary subjects, essential contacts and main motion before adding
-       fine surface detail. Keep the scene inexpensive to rebuild.
+    3. Add motion to the existing main.py. Preserve the initial pose and
+       framing. Keep the scene inexpensive to rebuild.
 
     4. Check main.py with check_script and preview it with run_blender.
        Compare the opening frame with the reference and inspect the motion
@@ -147,3 +170,4 @@ agent:
        Never claim that an unverified script was rendered.
 
     7. Finish with echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT on its own.
+    {% endif %}

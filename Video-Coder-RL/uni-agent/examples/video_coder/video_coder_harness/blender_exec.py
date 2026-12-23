@@ -1,4 +1,4 @@
-"""Validated CPU Cycles previews and independent final renders."""
+"""Validated Cycles previews and independent final renders."""
 import os, json, sys, tempfile, time, subprocess, base64, uuid
 from pathlib import Path
 from video_coder_harness import video
@@ -7,12 +7,12 @@ from video_coder_harness.execution_policy import child,digest
 from video_coder_harness.static_check import check_file
 
 RUN_BPY=Path(__file__).with_name('run_bpy.py')
-def content_problems(stats,scene):
+def content_problems(stats,scene,static=False):
     issues=[]
     if sum(v<2 for v in stats['std'])>len(stats['std'])/2: issues.append('Mostly blank image')
     diff=max(stats['diff'],default=0)
     moving=scene['animated_objects'] or scene['camera_motion'] or scene.get('moving_mesh_positions')
-    if diff<(.18 if moving else 1.2): issues.append('No clear visible motion in sampled frames')
+    if not static and diff<(.18 if moving else 1.2): issues.append('No clear visible motion in sampled frames')
     if not scene['camera']: issues.append('Missing camera')
     return issues
 
@@ -58,12 +58,13 @@ def execute(script,cwd,harness,mode='final'):
                 if item.is_symlink() or not item.is_file() or dst.exists(): raise ValueError('Invalid product')
                 item.rename(dst)
         actual=report['settings']
-        if actual['engine']!='CYCLES' or actual['device']!='CPU' or actual['denoising_gpu'] or actual['oidn']!=(False if pre else h['oidn']):
+        if actual['engine']!='CYCLES' or actual['device']!=h.get('render_device','CPU') or actual['denoising_gpu'] or actual['oidn']!=(False if pre else h['oidn']):
             raise ValueError('Invalid device, engine or denoising')
         n=4 if pre else h['frame_count']
         if actual['frames']!=[1,n] or actual['step']!=1 or actual['fps']!=h['fps']: raise ValueError('Invalid timebase')
         if preview:
-            expected=[1+round(k*(n-1)/(h['preview_frames']-1)) for k in range(h['preview_frames'])]
+            count=h['preview_frames']
+            expected=[1] if count==1 else [1+round(index*(n-1)/(count-1)) for index in range(count)]
             if report['preview_frames']!=expected: raise ValueError('Wrong preview frame numbers')
             paths=[output/f'frame-{i:03}.jpg' for i in expected]
             from PIL import Image
@@ -79,7 +80,7 @@ def execute(script,cwd,harness,mode='final'):
         if set(output.iterdir())-old!=set(paths) or any(p.is_symlink() for p in paths): raise ValueError('Unexpected output files')
         if digest(script)!=report['script_sha256']: raise ValueError('Script changed during render')
         report['frame_stats']=stats
-        report['problems']=content_problems(stats,report['scene'])
+        report['problems']=content_problems(stats,report['scene'],static=preview and h.get('reconstruction',False))
         if mode=='final' and not video.contact_sheet(paths[0],output/'preview.png',[0,n//3,2*n//3,n-1]):
             raise ValueError('Contact sheet failed')
         report['ok']=not report['problems']
