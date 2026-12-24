@@ -100,7 +100,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(check_source(src+'vc.create_wood(**params)')['ok'])
         self.assertFalse(check_source(src+'vc.morph_track(obj,fn)')['warnings'])
         for cmd in ['geometry','camera_layout','morph_track','create_materials','vc_tools']:
-            with self.assertRaises(ValueError):allowed_command(cmd+' main.py {}',self.d,{},10)
+            self.assertEqual(allowed_command(cmd+' main.py {}',self.d,{},10)[0],127)
         self.assertEqual(self.p.read_text(),src)
         for link in (os.link,os.symlink):
             self.p.unlink()

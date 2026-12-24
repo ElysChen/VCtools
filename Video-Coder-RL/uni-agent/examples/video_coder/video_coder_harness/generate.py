@@ -365,6 +365,7 @@ def audit(task,cfg,task_dir,traj,stats=None):
     pending=[]
     multiple=False
     last=None
+    observed_budgets=[]
     for m in messages[2:]:
         if m.get('object')=='response':
             used+=1
@@ -380,14 +381,10 @@ def audit(task,cfg,task_dir,traj,stats=None):
         elif m.get('type')=='function_call_output':
             cid=m['call_id']
             require(cid and pending and cid==pending.pop(0),'Unpaired result')
-            if multiple:
-                require(m['extra'].get('blocked')=='multiple actions' and m['extra']['returncode']==1
-                        and m['extra']['before_sha256']==m['extra']['after_sha256'] and cid not in previews,
-                        'Multiple actions must be rejected together')
             imgs=[part['image_url'] for part in m['output'] if isinstance(part,dict) and part.get('type')=='input_image']
             p=previews.get(cid)
             expected=[]
-            if not multiple and calls[cid].split()==['run_blender','main.py']:
+            if p or calls[cid].split()==['run_blender','main.py']:
                 last=None
             if p and 'directory' in p:
                 require(re.fullmatch(r'previews/[a-f0-9]{12}',p['directory']),'Invalid preview location')
@@ -397,18 +394,23 @@ def audit(task,cfg,task_dir,traj,stats=None):
                 if 'frame_stats' in r:
                     expected=[image_data_url(d/f'frame-{i:03}.jpg') for i in r['preview_frames']]
                 if p['ok']:
-                    require(calls[cid].split()==['run_blender','main.py'] and
+                    require(r['script']==p['script'] and
                             r['vc_tools_sha256']==p['vc_tools_sha256']==current['vc_tools_sha256'],
                             'Preview library mismatch')
-                    require(len(expected)==cfg['harness']['preview_frames'] and m['extra']['returncode']==0,'Missing preview')
-                    last=r
+                    require(len(expected)==cfg['harness']['preview_frames'],'Missing preview')
+                    if r['script']=='main.py' and m['extra']['returncode']==0:
+                        last=r
             require(imgs==expected,'Unexpected or changed tool image')
             can_submit=bool(last and last['script_sha256']==m['extra'].get('after_sha256'))
             visible=m['output']
             if isinstance(visible,list):
                 visible=visible[0]['text']
-            require(json.loads(visible).get('turn_budget')==state_for(cfg['agent'],used,can_submit),
-                    'Observation budget mismatch')
+            # A whole response is one turn. Every result sees the final turn state.
+            observed_budgets.append(json.loads(visible).get('turn_budget'))
+            if not pending:
+                require(all(b==state_for(cfg['agent'],used,can_submit) for b in observed_budgets),
+                        'Observation budget mismatch')
+                observed_budgets.clear()
         elif m.get('role')=='user':
             require(m.get('extra',{}).get('interrupt_type')=='FormatError' and all(v.get('type')=='input_text' for v in m['content']),'Extra input')
             used+=1
@@ -616,7 +618,11 @@ def final_execution(script: Path, task_dir: Path, harness: dict) -> dict:
 
 
 def blender_preflight(harness):
+    from video_coder_harness.execution_policy import allowed_command
     with tempfile.TemporaryDirectory() as td:
+        rc, out, _ = allowed_command("printf 'shell-ok' | sed 's/ok/ready/'", td, harness, 15)
+        if rc or out != 'shell-ready':
+            raise RuntimeError('Isolated shell preflight failed. Check unshare, setpriv, Bash, sed, Landlock and seccomp.')
         script=Path(td)/"preflight.py"
         script.write_text(PREFLIGHT_SCRIPT)
         r=execute(script,td,harness,"preflight")

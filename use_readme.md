@@ -8,7 +8,7 @@
 
 在仓库根目录用 Bash 执行。安装和自检都不需要 API Key。
 
-- 使用 Linux x86_64、glibc 2.28 或更新版本。内核及当前容器必须允许 Landlock 和 seccomp。建议使用支持这些功能的独立非特权环境。程序会执行模型生成的 Python，内置检查有局限，运行账户不宜挂载敏感目录。
+- 使用 Linux x86_64、glibc 2.28 或更新版本。内核及当前容器必须允许 Landlock、seccomp 和非特权用户、PID、网络命名空间。需要 Bash、GNU sed、coreutils 及 util-linux 的 unshare 和 setpriv。建议使用支持这些功能的独立非特权环境。程序会执行模型生成的 Python，内置检查有局限，运行账户不宜挂载敏感目录。
 - 确保 `conda` 在 PATH 中，能访问 conda-forge 和 PyPI。安装系统 FFmpeg、FFprobe、libseccomp 和必要的图形运行库。无需桌面版 Blender 或 GPU。
 - 默认使用 8 个 CPU 线程。安装后的环境约 1.6 GiB，下载、解包、缓存和输出还需额外磁盘空间。建议放在不含空格、冒号和符号链接的路径中，移动项目后在新位置重新安装。
 
@@ -16,7 +16,7 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y ffmpeg libseccomp2 libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
+sudo apt-get install -y bash coreutils sed util-linux ffmpeg libseccomp2 libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
 ```
 
 ```bash
@@ -106,9 +106,13 @@ PY
 |---|---|---|
 | 输入与配置 | `tasks.py`、`generate.py` | 校验文本、图片与摘要，将 `configs/gpt_local.yaml` 覆盖到 `configs/teacher.yaml`。 |
 | 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 沿用 `configs/prompt_enhance.md` 的七节结构和 400–800 英文词的提示，不强制标题、语言、围栏或词数。只使用已完成响应中的可见正文，不开放工具，不增加编程轮次。 |
-| 编程交互 | VLM、`agent.py`、`turn_budget.py` | 把选定的场景说明和原首帧送入编程阶段。模型每轮调用一次受限的 `bash`，写入、查看或修改 `main.py`。反馈包含剩余轮次和能否提交。 |
+| 编程交互 | VLM、`agent.py`、`turn_budget.py` | 把选定的场景说明和原首帧送入编程阶段。提示词要求每轮调用一次 `bash`。若同轮收到多个动作，按顺序分别检查并执行，逐个记录结果。反馈包含剩余轮次和能否提交。 |
 | 工具与预览 | `execution_policy.py`、`static_check.py`、`blender_exec.py` | `check_script main.py` 做静态检查，`run_blender main.py` 在受限进程中构建场景并返回预览图或错误。预览后若修改脚本，需要重新预览。 |
 | 独立终渲与发布 | `run_bpy.py`、`renderer.py`、`video.py` 和顶层入口 | 核对输入、轨迹、脚本及函数库摘要。重新建场渲染，验证编码、帧数、时序和画面检查结果。仅验收通过后发布成片。 |
+
+命令先经过上游的 `harness_violation()` 越界检查，通过后在独立 Bash 进程中运行。支持 GNU sed、管道、重定向、heredoc 和连续命令。每轮在 `workspace/.shell/` 中处理工作文件，环境变量与当前目录变化不会带入下一轮。框架同步普通 UTF-8 文件 `main.py`（最多 200000 字节），保留 `nl -ba main.py START END` 和编辑后的行数变化提示。Shell 不继承模型密钥，文件和网络访问受进程隔离限制。部分涉及文件元数据的系统调用受限。
+
+`check_script` 和 `run_blender` 通过受控入口读取工作目录中的单个 Python 文件快照。每条 bash 调用建议只做一次预览，多次预览时只回传最后一组预览图片。只有通过预览且摘要匹配的 `main.py` 才可用单独一轮 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。预检包含隔离 shell 测试，失败时请检查上述系统依赖和容器权限，程序不会改用未隔离的终端。
 
 场景脚本通过 `import vc_tools as vc` 调用项目内的 26 个函数，涵盖材质、网格、插值、动画和相机投影。函数定义在 [vc_tools](Video-Coder-RL/uni-agent/examples/video_coder/video_coder_harness/vc_tools/__init__.py)，模型看到的接口说明见 [vc_tools.md](Video-Coder-RL/uni-agent/examples/video_coder/configs/vc_tools.md)。这些函数在 Blender 进程内执行。轨迹会保留写入代码的命令和执行反馈，不会把每次 Python 函数调用单列成 API 工具调用。`final_script.py` 依赖本项目的函数库和渲染入口。
 

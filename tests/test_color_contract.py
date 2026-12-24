@@ -32,16 +32,32 @@ def command_checks(w,h):
     p.write_text('a\n\n    b\nc\n')
     full=run('nl -ba main.py').splitlines()
     assert run('nl -ba main.py 2 99').splitlines()==full[1:]
-    assert run('nl -ba main.py 1 1')==full[0]
+    assert run('nl -ba main.py 1 1').splitlines()==full[:1]
     assert run("sed -n '2,3p' main.py")=='\n    b\n'
-    for args in ('main.py 0 3','main.py 3 2','main.py 9 10','main.py 1 a','../main.py 1 3','main.py 1 2 3'):
-        denied(lambda:run('nl -ba '+args))
-    for edit,span,removed,added,delta,total in (
-            ('1,2cA\nB\nC','1-2',2,3,1,5),('3cX','3-3',1,1,0,5),('2,4d','2-4',3,0,-3,2)):
+    assert run("nl -ba main.py | sed -n '2,3p'").splitlines()==full[1:3]
+    for edit,delta,total in (('1,2cA\\\nB\\\nC',1,5),('3cX',0,5),('2,4d',-3,2)):
         out=run(f"sed -i '{edit}' main.py")
-        assert out==('Edited main.py\nOriginal range: '+span+f'\nRemoved lines: {removed}\nInserted lines: {added}'
-                     f'\nLine offset: {delta:+d}\nCurrent file length: {total}'),out
+        assert f'Line offset: {delta:+d}\nCurrent file length: {total}' in out,out
     assert p.read_text()=='A\nc\n'
+    run("printf 'import bpy\\nimport os\\nimport math\\n' > main.py")
+    run("sed -i '3a import mathutils' main.py")
+    assert p.read_text().endswith("import math\nimport mathutils\n")
+    run(r"sed -i 's/^import math$/import math\nimport mathutils/' main.py")
+    assert p.read_text().count("import mathutils")==2
+    out=run("cat > main.py <<'EOF'\n"+fixture+"\nEOF\ncheck_script main.py && echo done")
+    assert 'STATIC CHECK PASSED' in out and out.endswith('done\n')
+    assert run("echo ok > note && cat note")=="ok\n"
+    assert run("cat note; rm note")=="ok\n"
+    # Synthetic canaries only. Even without the agent's boundary checks,
+    # the model's shell cannot access the benchmark, network or credentials.
+    for cmd in ('cat ../prompt.txt', 'echo change > ../prompt.txt',
+                'python3 -c "import socket;socket.socket()"'):
+        assert allowed_command(cmd,w,h,30)[0] != 0,cmd
+    assert (w/'prompt.txt').read_text()=='Move the cube to the right.'
+    with patch.dict(os.environ,OPENAI_API_KEY='private-canary'):
+        assert 'private-canary' not in run('env')
+    assert run("echo 'VC_REPORT {}'")=="VC_REPORT {}\n"
+    denied(lambda:allowed_command('sleep 10',w,h,.3),subprocess.TimeoutExpired)
 
 def test(d):
     d.mkdir()
@@ -69,8 +85,12 @@ def test(d):
     Image.new('RGB',(64,64),'orange').save(img)
     assert fp!=input_hash(task)
     subprocess.run([sys.executable,__file__,'isolate',str(img)],check=True)
-    for cmd in ['cat ../x','check_script main.py && pwd','python test.py','vc_tools list','env']:
-        denied(lambda:allowed_command(cmd,w,h,30))
+    from video_coder_harness.agent import harness_violation
+    for cmd in ['cat ../x','env','cat /home/example/key','which run_blender']:
+        assert harness_violation(cmd,[],str(w))
+    for cmd in ['check_script main.py && pwd', "sed -i '3a import mathutils' main.py",
+                r"sed -i 's/^import math$/import math\nimport mathutils/' main.py"]:
+        assert not harness_violation(cmd,[],str(w))
     for tail in ['import os','import numpy','bpy.ops.render.render()','s.frame_end=10','open("file")']:
         assert not check_source(fixture+'\n'+tail)['ok']
     assert '832x480' in g.render_prompts(cfg,task)['instance_template']
@@ -97,7 +117,7 @@ def test(d):
         def model_dump(self,**kw): return dict(self)
     submit='echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'
     commands=['env',"cat > main.py <<'EOF'\n"+fixture+'\nEOF','check_script main.py','run_blender main.py',
-              "cat >> main.py <<'EOF'\n# changed\nEOF",submit,'check_script main.py','run_blender main.py',submit]
+              "cat >> main.py <<'EOF'\n# changed\nEOF",submit,'check_script main.py','check_script main.py && run_blender main.py',submit]
     from test_prompt_enhance import enhanced
     from copy import deepcopy
     source="""import bpy
@@ -132,7 +152,7 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
                     """sed -i '16cblue=vc.create_ceramic(color="387BB5",roughness=.32)' main.py""",
                     'nl -ba main.py 15 17','check_script main.py','run_blender main.py',
                     "cat >> main.py <<'EOF'\ndisc=vc.lathe([(0,0),(.2,0),(.2,.1)],material=blue,location=(-.7,0,0))\nEOF",
-                    submit,'check_script main.py','run_blender main.py',submit]
+                    submit,'check_script main.py','check_script main.py && run_blender main.py',submit]
     seen=[]
     def query(messages,**kw):
         assert 'extra' not in messages[-1]
@@ -147,8 +167,12 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
             assert sum(p['type']=='input_image' for p in parts)==8
         cmd=commands[len(seen)]
         seen.append(cmd)
-        return Response(object='response',status='completed',output=[
-            dict(type='function_call',name='bash',arguments=json.dumps(dict(command=cmd)),call_id='c'+str(len(seen)))])
+        output=[dict(type='function_call',name='bash',arguments=json.dumps(dict(command=cmd)),
+                     call_id='c'+str(len(seen)))]
+        if commands is scene_commands and len(seen)==len(commands)-1:
+            output.append(dict(type='function_call',name='bash',arguments=json.dumps(dict(command='wc -l main.py')),
+                               call_id='after-preview'))
+        return Response(object='response',status='completed',output=output)
     os.environ['OPENAI_API_KEY']=os.urandom(24).hex()  # Ephemeral value for the redaction test only.
     run=d/'run'
     run.mkdir()
@@ -197,10 +221,11 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     track=batch.read(td/'traj.json')
     feedback=[m['output'] for m in track['messages'] if m.get('type')=='function_call_output']
     assert 'Line offset: +0' in json.loads(feedback[3])['output']
-    assert '   16 blue=vc.create_ceramic' in json.loads(feedback[4])['output']
+    assert '   16\tblue=vc.create_ceramic' in json.loads(feedback[4])['output']
     assert track['extensions']['tool_versions']['vc_tools_version']=='2.0'
     proof=g.audit(task,cfg,td,track)
     assert proof==track['extensions']['validation']
+    assert proof['actions']==proof['turns']+1 and proof['results']==proof['actions']-1
     assert result['n_calls']==len(commands) and result['n_calls_total']==len(commands)+1
     assert result['enhancement']['status']=='success'
     snapshot=td/'enhancement.json'

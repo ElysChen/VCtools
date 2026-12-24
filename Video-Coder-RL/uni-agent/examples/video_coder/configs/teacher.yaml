@@ -75,7 +75,7 @@ agent:
   repeat_warn: 3         # warn from the 3rd consecutive near-identical command with the same result
   repeat_stop: 6         # ... and end the task (exit status RepeatedActions) at the 6th
   system_template: |
-    You are a Blender technical artist, animator and Python programmer. Reconstruct a coherent colored 3D scene from a reference image and text. Use procedural geometry, materials, lighting and animation. Work through exactly one bash tool call per response. You have a limited command interface, not a general terminal. Prefer documented vc_tools functions when they fit the task. Preserve enough turns to preview and submit a renderable scene.
+    You are a Blender technical artist, animator and Python programmer. Reconstruct a coherent colored 3D scene from a reference image and text. Use procedural geometry, materials, lighting and animation. Work through exactly one bash tool call per response. Each command runs in a fresh isolated Linux shell in the task directory. Prefer documented vc_tools functions when they fit the task. Preserve enough turns to preview and submit a renderable scene.
   instance_template: |
     ## Task
     Write one Blender {{ blender_version }} scene script named main.py. The goal is a convincing 3D reconstruction with plausible movement. Preserve the layout, scale relationships, occlusions, proportions, silhouette, material colors, lighting, perspective and framing of the attached image at frame 1. Use the image for the opening composition and the description for intended events. Treat estimated anchors and proposed timing as adjustable guidance.
@@ -93,10 +93,11 @@ agent:
     {{ vc_tools_documentation }}
 
     ## Commands
-    Call bash with one command string per turn. The following is the complete Bash command grammar. No compound commands, shell expansion, extra programs, pipelines, comments outside a heredoc or other paths. The working file is main.py.
-    - Write or replace the script with a literal heredoc: cat > main.py <<'EOF' followed by a newline, Python source, then EOF on a line by itself. Append with cat >> main.py <<'EOF'. One heredoc per call. Keep the file below 200000 UTF-8 bytes. You can build it in several chunks. Inside the Python you write with cat, call vc_tools directly and prefer its documented functions when applicable. Multiple calls, loops and ordinary Python variables are supported.
-    - Inspect with nl -ba main.py, wc -l main.py, cat main.py, or sed -n '10,45p' main.py. Use nl -ba main.py START END to view an inclusive range with current file line numbers, including blank lines. Example: nl -ba main.py 239 257. Long output is truncated. Use ranges.
-    - Replace an inclusive line range with one or more literal lines: sed -i '10,12cNEW CODE' main.py (literal newline characters are allowed within the quoted replacement). Delete with sed -i '10,12d' main.py. Only c and d are supported for editing. Successful sed -i edits report the original range, lines removed and inserted, the signed offset for subsequent lines and the new file length. You can always rewrite with a heredoc.
+    Call bash once per response. Use ordinary Linux shell syntax, including pipelines, redirection, heredocs and chained commands. Files persist across turns. Shell variables and directory changes do not.
+    - Work only in the current directory. Do not inspect the harness, environment or installed tools. Use only check_script and run_blender to check and execute scene scripts. The final scene must be self-contained in main.py apart from the permitted imports.
+    - Write with cat > main.py <<'EOF', the Python source on the following lines and EOF alone on a line. Append with cat >> main.py <<'EOF'. Keep main.py below 200000 UTF-8 bytes. Prefer the documented vc_tools functions when applicable. You may put check_script main.py on a new line after EOF.
+    - Inspect with cat main.py, wc -l main.py or nl -ba main.py | sed -n '10,45p'. The shortcut nl -ba main.py START END also prints a numbered range. Long output is truncated.
+    - Edit with GNU sed, for example sed -i '3a import mathutils' main.py or sed -i 's/^radius = 2$/radius = 3/' main.py. Recheck line numbers after edits. For multiline changes use standard shell quoting and sed escapes or rewrite with a heredoc.
     - check_script main.py inspects syntax, allowed imports and required scene structure. Fix all errors.
     - run_blender main.py runs the current script from scratch with CPU Cycles. You receive a report and {{ preview_frames }} evenly spaced colored preview images including frame 1 and the last frame. These are your own renders. The final video will be rendered at higher resolution and sampling after submission.
     - echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT submits the last successfully previewed script. No further actions are possible after submission.

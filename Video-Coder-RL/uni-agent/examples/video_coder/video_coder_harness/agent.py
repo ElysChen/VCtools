@@ -134,13 +134,8 @@ def harness_violation(command: str, harness_markers: list[str], workdir: str = "
             if not (path.startswith("/dev/") or in_dir(path, workdir)):
                 return f"it writes outside the task directory ({path})"
     shell = strip_heredocs(command)
-    try:
-        argv=shlex.split(shell)
-    except ValueError:
-        argv=[]
-    edit_main=len(argv)==4 and argv[:2]==['sed','-i'] and argv[-1]=='main.py'
     for line in shell.splitlines():
-        if not edit_main and _INSPECT.search(line):
+        if _INSPECT.search(line):
             return f"it inspects how {', '.join(TOOLS)} are implemented"
     if _ENV_CMD.search(shell):
         return "it reads the environment variables"
@@ -151,7 +146,6 @@ def harness_violation(command: str, harness_markers: list[str], workdir: str = "
     return _shell_path_violation(shell, workdir)
 
 
-BLOCKED = "BLOCKED: {reason}. Use a single documented command on main.py only."
 REPEAT_WARNING = ("\n\nWARNING: this is the {n}th consecutive near-identical command with the same result. Repeating "
                   "it will not help: read the output, then change the script or your approach. The task ends after "
                   "{stop} repetitions.")
@@ -252,7 +246,7 @@ class GuardedAgent(DefaultAgent):
             tmp.replace(path)
         return data
 
-    def _execute(self,action):
+    def _execute(self,action,*,single=True):
         cmd=action.get('command','')
         wd=Path(self.config.workdir)
         p=wd/'main.py'
@@ -264,6 +258,7 @@ class GuardedAgent(DefaultAgent):
             reason=harness_violation(cmd,self.config.harness_markers,self.config.workdir)
             if reason: raise ValueError(reason)
             if cmd.strip()=='echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT':
+                if not single: raise ValueError('Submit as a separate action.')
                 if not self.can_submit(): raise ValueError('Preview the current main.py successfully before submitting.')
                 raise Submitted({'role':'exit','content':'','extra':{'exit_status':'Submitted','submission':''}})
             preview=cmd.split()==['run_blender','main.py']
@@ -271,8 +266,8 @@ class GuardedAgent(DefaultAgent):
                 self.preview_hash=self.preview_library=None
             rc,out,detail=allowed_command(cmd,wd,json.loads(self.env.config.env['VCSFT_HARNESS']),self.env.config.timeout)
             meta.update(detail)
-            if preview or 'directory' in detail:
-                self.preview_hash=before if rc==0 and detail.get('ok') and detail.get('script_sha256')==before else None
+            if 'directory' in detail:
+                self.preview_hash=detail.get('script_sha256') if rc==0 and detail.get('ok') and detail.get('script')=='main.py' else None
                 self.preview_library=detail.get('vc_tools_sha256') if self.preview_hash else None
                 self.previews.append(dict(call_id=action.get('tool_call_id'),**detail))
         except ValueError as exc:
@@ -289,14 +284,7 @@ class GuardedAgent(DefaultAgent):
 
     def execute_actions(self, message: dict) -> list[dict]:
         actions = message.get("extra", {}).get("actions", [])
-        if len(actions)!=1:
-            self.n_blocked+=len(actions)
-            unchanged=digest(Path(self.config.workdir)/'main.py')
-            outputs=[dict(output='BLOCKED: one bash call per turn',returncode=1,exception_info='',
-                          extra={'blocked':'multiple actions','tool_version':REV,
-                                 'before_sha256':unchanged,'after_sha256':unchanged}) for a in actions]
-        else:
-            outputs = [self._execute(a) for a in actions]  # env.execute raises Submitted on the submit command
+        outputs = [self._execute(a, single=len(actions)==1) for a in actions]
         stop = False
         for action, output in zip(actions, outputs):
             key = (str(action.get("command", "")), _normalize_output(output.get("output", "")))

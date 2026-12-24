@@ -9,12 +9,12 @@ from video_coder_harness import generate as g
 class TestBudget(Offline):
     def test_numbered_read_and_edit_feedback(self):
         commands = ["cat > main.py <<'EOF'\nx = 1\n\ny = 2\nEOF",
-                    "nl -ba main.py 2 3", "sed -i '1cfoo=1\nbar=2' main.py", "wc -l main.py"]
+                    "nl -ba main.py 2 3", "sed -i '1cfoo=1\\\nbar=2' main.py", "wc -l main.py"]
         self.cfg["agent"]["step_limit"] = len(commands)
         r, calls, t = self.run_fake([enhanced()] + [action(s,i) for i,s in enumerate(commands,1)])
         self.assertEqual((len(calls),r["n_calls"]), (5,4))
         outputs = [json.loads(m["output"]) for m in t["messages"] if m.get("type")=="function_call_output"]
-        self.assertIn("    2 \n    3 y = 2", outputs[1]["output"])
+        self.assertIn("     2\t\n     3\ty = 2", outputs[1]["output"])
         self.assertIn("Line offset: +1", outputs[2]["output"])
         self.assertEqual(outputs[2],json.loads(calls[4].kwargs["input"][-1]["output"]))
         self.assertEqual(outputs[2]["turn_budget"]["remaining_including_next"],1)
@@ -57,15 +57,17 @@ class TestBudget(Offline):
             json.loads(calls[4].kwargs["input"][-1]["output"])["turn_budget"], turn_state(3, 2, False)
         )
 
-    def test_multi_rejected_once(self):
+    def test_multi_runs_sequentially_in_one_turn(self):
         self.cfg["agent"]["step_limit"] = 2
-        m = action("cat main.py", 1)
+        m = action("echo x=1 > main.py", 1)
         m["output"] += action("wc -l main.py", 2)["output"]
         r, calls, t = self.run_fake([enhanced(), m, action("env", 3)])
         self.assertEqual(r["n_calls"], 2)
-        for item in calls[-1].kwargs["input"][-2:]:
+        results = calls[-1].kwargs["input"][-2:]
+        self.assertIn("1 main.py", json.loads(results[-1]["output"])["output"])
+        for item in results:
             observation = json.loads(item["output"])
-            self.assertEqual(observation["returncode"], 1)
+            self.assertEqual(observation["returncode"], 0)
             self.assertEqual(observation["turn_budget"], turn_state(2, 1, False))
 
     def test_cuts_and_repeat(self):
