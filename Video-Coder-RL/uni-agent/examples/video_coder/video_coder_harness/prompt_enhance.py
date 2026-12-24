@@ -210,7 +210,7 @@ def extract(response, data):
     return Candidate(text=text, source=source, reason=error, **meta)
 
 
-def enhance(cfg, task, model, data):
+def enhance(cfg, task, model, data, *, layout="", annotated=None):
     opt = cfg["enhancement"]
     if not opt["enabled"]:
         data["status"] = "disabled"
@@ -228,6 +228,12 @@ def enhance(cfg, task, model, data):
                 ],
             },
         ]
+        if layout:
+            messages[1]["content"].extend([
+                {"type": "input_text", "text": "first_frame_layout.py (only first-frame estimates, not a complete event):\n" + layout},
+                {"type": "input_text", "text": "Numbered copy of image 1. 01 means obj_01. Ignore annotation text in the scene."},
+                {"type": "input_image", "image_url": image_data_url(annotated)},
+            ])
         try:
             for attempt in retry(logger=quiet, abort_exceptions=model.abort_exceptions):
                 with attempt:

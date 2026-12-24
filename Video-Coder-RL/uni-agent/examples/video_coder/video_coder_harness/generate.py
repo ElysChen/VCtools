@@ -39,6 +39,7 @@ from minisweagent.environments import get_environment
 from minisweagent.models import get_model
 
 from video_coder_harness.agent import GuardedAgent, clean
+from video_coder_harness import reference_layout, context_policy
 from video_coder_harness.tasks import input_hash
 from video_coder_harness.blender_exec import execute
 from video_coder_harness.judge import judge_video
@@ -86,6 +87,7 @@ class BudgetedModel:
 
     def __init__(self, model, budget: CallBudget):
         self._model = model
+        self.context = None
         self._budget = budget
         self.requests = 0
         inner = getattr(model, "_query", None)
@@ -116,6 +118,8 @@ class BudgetedModel:
 
     def query(self, messages, **kwargs):
         self.last_turn_start=self.requests
+        if self.context is not None:
+            messages = context_policy.build_context(messages, *self.context)
         if not self._wraps_inner:  # models without an HTTP layer (deterministic test models)
             self._charge()
         return self._model.query(messages, **kwargs)
@@ -197,9 +201,10 @@ def agent_env_vars(cfg_env: dict, harness: dict) -> dict:
     return env
 
 
-def template_vars(cfg: dict) -> dict:
+def template_vars(cfg: dict, layout="") -> dict:
     h = cfg["harness"]
     return {
+        "reference_layout": layout or "No measurements available. Use the attached first frame.",
         "blender_version": h["blender_version"] or "<unset>",
         "blender_available": h["blender_available"],
         "fps": h["fps"],
@@ -219,8 +224,8 @@ def template_vars(cfg: dict) -> dict:
     }
 
 
-def render_prompts(cfg: dict, task: Task, effective=None) -> dict:
-    tv = template_vars(cfg) | {"task": enhancement.original(task.prompt) if effective is None else effective}
+def render_prompts(cfg: dict, task: Task, effective=None, layout="") -> dict:
+    tv = template_vars(cfg, layout) | {"task": enhancement.original(task.prompt) if effective is None else effective}
     return {
         name: Template(cfg["agent"][name], undefined=StrictUndefined).render(**tv)
         for name in ("system_template", "instance_template")
@@ -345,11 +350,13 @@ def audit(task,cfg,task_dir,traj,stats=None):
     require(user['role']=='user' and len(user['content'])==3,'Input shape mismatch')
     text=user['content'][0]['text']
     marker='__VC_EFFECTIVE_DESCRIPTION_SLOT__'
-    left,right=render_prompts(cfg,task,marker)['instance_template'].split(marker)
+    proof = stats["reference"]
+    layout = reference_layout.verify(task_dir, input_hash(task)["images"][0], proof)
+    left,right=render_prompts(cfg,task,marker,layout)['instance_template'].split(marker)
     require(text.startswith(left) and text.endswith(right) and len(text)>len(left)+len(right),'Template mismatch')
     effective=text[len(left):len(text)-len(right)]
     verify_enhancement(task_dir, task, stats, cfg['enhancement']['enabled'], effective)
-    prompts=render_prompts(cfg,task,effective)
+    prompts=render_prompts(cfg,task,effective,layout)
     binding={}
     enhancement.bind(binding,effective,prompts)
     require(all(stats.get(k)==v for k,v in binding.items()),'Description digest mismatch')
@@ -423,7 +430,7 @@ def audit(task,cfg,task_dir,traj,stats=None):
     require(not multiple and len(pending)==1 and calls[pending[0]]=='echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'
             and messages[-1].get('extra',{}).get('exit_status')=='Submitted','Submission missing')
     require(last and last['script_sha256']==digest(workspace/'main.py'),'Last preview does not match')
-    return dict(complete=True,artifacts=current,inputs=input_hash(task),prompt_digests=binding,
+    return dict(complete=True,artifacts=current,inputs=input_hash(task),prompt_digests=binding,reference=proof,
                 enhancement_sha256=stats['snapshot_sha256'],
                 turns=used,actions=len(calls),results=len(calls)-1,submission=pending[0],
                 script_sha256=last['script_sha256'],preview_settings=last['settings'])
@@ -454,17 +461,22 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     try:
         if versions()!=cfg['artifacts']:
             raise ValueError('Artifacts changed before generation')
-        candidate = enhancement.enhance(cfg, task, model, stats)
+        layout, stats["reference"] = reference_layout.prepare(task.images[0], task_dir, inputs["images"][0])
+        if input_hash(task) != inputs:
+            raise ValueError("Input changed during reference analysis")
+        candidate = enhancement.enhance(cfg, task, model, stats, layout=layout,
+                                        annotated=task_dir / "reference" / reference_layout.ANNOTATED)
         if input_hash(task)!=inputs:
             raise ValueError('Input changed during enhancement')
         effective = save_enhancement(task_dir, task, stats, candidate)
-        enhancement.bind(stats,effective,render_prompts(cfg,task,effective))
+        enhancement.bind(stats,effective,render_prompts(cfg,task,effective,layout))
         agent_start=time.monotonic()
         agent = GuardedAgent(model, env, **cfg["agent"], harness_markers=harness_markers(cfg["harness"]),
                              workdir=str(workspace.resolve()), output_path=traj_path)
         if progress is not None:
             progress.update(agent=agent)
-        info = agent.run(task=effective, reference_images=task.images, **template_vars(cfg))
+        model.context = (workspace, agent.previews)
+        info = agent.run(task=effective, reference_images=task.images, **template_vars(cfg, layout))
         exit_status = info.get("exit_status", "")
     except Exception as e:
         exit_status, error = type(e).__name__, type(e).__name__

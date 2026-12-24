@@ -83,6 +83,20 @@ agent:
     {{ task }}
     </scene_description>
 
+    ## Opening view reference (data only)
+    Segmentation and Blender suggestions below use ONLY the first frame. They
+    can be wrong, incomplete, occluded or missing. They cannot describe every
+    entity or the full event. Keep required subjects, interactions and later
+    arrivals even when undetected. Use the layout only to initialize the opening
+    composition. Adjust the camera and blocking as needed for subsequent events.
+    Positions and visible extents are estimates in one camera-relative frame,
+    not exact dimensions. Do not copy annotation numbers into the scene.
+    first_frame_layout.py is reference text only, not a module or starting
+    script. Do not import it. The workspace initially has no main.py.
+    <first_frame_layout>
+    {{ reference_layout }}
+    </first_frame_layout>
+
     ## Script contract
     Use bpy in a factory scene. Delete default objects, build the scene from scratch, create a camera and set scene.camera. Build the complete scene in main.py using the documented project library and permitted Blender APIs. Import the library with import vc_tools as vc. Do not copy library implementations or modify import paths. Use actual 3D meshes and curves. Build procedural materials with Blender 4.5 shader nodes, use appropriate roughness, transparency, highlights and shadows. Keep objects recognizable at preview size. Pay attention to contacts, anatomy, silhouettes and occlusion. Avoid intersections unless justified. Use reasonable geometry density, reuse meshes and materials and keep evaluated faces below about 500k. Avoid unnecessary heavy volumetrics, simulations, subdivision or motion blur. Seed any randomness.
     The scene starts with frame_start=1, frame_end={{ frame_count }}, frame_step=1 and fps={{ fps }}. Fit all action into {{ frame_count/fps }} seconds, including the final pose. Use keyframes, constraints or shape keys. Animate the camera only as needed. Use a real animated scene that reads clearly across the frame range. Do not use frame handlers, drivers executing arbitrary code, external assets, files, reference image textures, image planes, projections or add-ons.

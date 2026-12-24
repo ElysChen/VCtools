@@ -59,3 +59,5 @@ manifest.json
 *.bin
 *.safetensors
 !/.env.example
+
+/envs/vcVision_cpu/

@@ -37,6 +37,41 @@ bash run_our_bmk.sh --help
 
 安装脚本使用两个项目内的 Conda 前缀，无需手动激活。请用安装脚本完成整个过程，单独运行 pip 会遗漏动态库和运行目录。仓库只存放可重建环境所需的文本和脚本，二进制依赖在安装时下载。
 
+### 可选的 CPU 首帧分析环境
+
+在运行任务前，可在项目根目录用 Bash 单独安装视觉依赖。主解释器和 Blender 仍使用原环境。下面使用 SAM 2.1 Hiera Small、MoGe-2 ViT-S Normal 和 OpenCV。先核对 [SAM 2 许可](https://github.com/facebookresearch/sam2) 和 [MoGe-2 权重许可](https://huggingface.co/microsoft/moge-2-vits-normal)（CC BY-NC-SA 4.0，注意非商业使用条件）。权重、缓存和新环境均不提交到 Git。
+
+```bash
+set -euo pipefail
+umask 077
+root="$PWD"
+x="$root/envs/vcVision_cpu"
+z="$root/envs/runtime/vision"
+test ! -e "$x"
+mkdir -p "$z"/{home,tmp,cache,pkgs,pip,src,weights}
+export CONDA_PKGS_DIRS="$z/pkgs" PIP_CACHE_DIR="$z/pip" TMPDIR="$z/tmp"
+conda create -y --copy --no-default-packages -p "$x" --file envs/vcColor.linux-64.lock.txt
+export SAM2_BUILD_CUDA=0
+"$x/bin/python" -IB -m pip install --index-url https://download.pytorch.org/whl/cpu --no-deps torch==2.7.1+cpu torchvision==0.22.1+cpu
+"$x/bin/python" -IB -m pip install --no-build-isolation -r envs/vision.requirements.lock.txt
+fetch_source() {
+    local name="$1" repo="$2" commit="$3" digest="$4"
+    curl -fLsS --retry 2 "https://codeload.github.com/$repo/tar.gz/$commit" -o "$z/$name.tar.gz"
+    echo "$digest  $z/$name.tar.gz" | sha256sum -c -
+    mkdir "$z/src/$name"
+    tar -xzf "$z/$name.tar.gz" --strip-components=1 -C "$z/src/$name"
+}
+fetch_source sam2 facebookresearch/sam2 2b90b9f5ceec907a1c18123530e92e794ad901a4 1f2fbfad3ffa38110368abac76c6ef9df9c282a66d5c2807bc94abf4d2fb30f8
+fetch_source MoGe microsoft/MoGe 7ff472ddecc2f05fa2efc5396337b3e0de5f7247 d3679194a3ed08e42d0b56dc4e5d4663c2c13dca403255454dd127003aa66d2d
+fetch_source utils3d-moge EasternJournalist/utils3d-moge 62f09d58509485564e24d5d9f6aac9ee9ebc0c37 a6917f2e641b1221daf2e2df06f4605e1754defa07abf4059fc514ddbebffc68
+"$x/bin/python" -IB -m pip install --no-build-isolation --no-deps "$z/src/sam2" "$z/src/utils3d-moge"
+"$x/bin/python" -IB -m pip check
+curl -fLsS --retry 2 https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt -o "$z/weights/sam2.pt"
+curl -fLsS --retry 2 https://huggingface.co/microsoft/moge-2-vits-normal/resolve/3e105a1bb4e1b8e432f7533703854b9397fd8905/model.pt -o "$z/weights/moge.pt"
+```
+
+视觉子进程仅加载本地权重，首次推理前校验其 SHA-256。SAM 2 不编译 CUDA 后处理扩展。MoGe 使用固定源码中的 v2 模块。模型输入只有首帧。缓存位于 `envs/runtime/vision/layouts/`，按首帧和处理程序摘要区分，包含原图衍生的编号图，请按输入数据同等保护。缺少视觉环境或子进程失败时记录 `unavailable` 并退回原图和文字，若仅缺深度可得到 `2d_only`。要比较完整布局效果请检查 `reference/manifest.json` 的 `status=ready`、区域数量和有效三维位置。记录被更改将导致校验失败。
+
 ## 2. 准备输入
 
 默认读取仓库根目录下的 `openvid_samples/`。只需提供本次要运行的编号，可使用 `01` 至 `08`。
@@ -105,10 +140,13 @@ PY
 | 阶段 | 执行者与代码 | 数据如何流转 |
 |---|---|---|
 | 输入与配置 | `tasks.py`、`generate.py` | 校验文本、图片与摘要，将 `configs/gpt_local.yaml` 覆盖到 `configs/teacher.yaml`。 |
-| 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 沿用 `configs/prompt_enhance.md` 的七节结构和 400–800 英文词的提示，不强制标题、语言、围栏或词数。只使用已完成响应中的可见正文，不开放工具，不增加编程轮次。 |
-| 编程交互 | VLM、`agent.py`、`turn_budget.py` | 把选定的场景说明和原首帧送入编程阶段。提示词要求每轮调用一次 `bash`。若同轮收到多个动作，按顺序分别检查并执行，逐个记录结果。反馈包含剩余轮次和能否提交。 |
+| 首帧分析 | `reference_vision.py`、`reference_layout.py` | 以图像为唯一输入生成编号图和只读布局。分割、相机、可见尺寸及 Blender 建议坐标可能漏检或出错，不能代表完整事件。 |
+| 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 有布局时，原文、原图、布局和编号图一起发给增强模型。沿用 `configs/prompt_enhance.md` 的七节结构和 400–800 英文词的提示，不强制标题、语言、围栏或词数。只使用已完成响应中的可见正文，不开放工具，不增加编程轮次。 |
+| 编程交互 | VLM、`agent.py`、`turn_budget.py` | 首条输入保留选定描述、布局和原图。模型从空目录写 main.py，不能导入布局文件。提示词要求每轮调用一次 `bash`。若同轮收到多个动作，按顺序分别检查并执行，逐个记录结果。反馈包含剩余轮次和能否提交。 |
 | 工具与预览 | `execution_policy.py`、`static_check.py`、`blender_exec.py` | `check_script main.py` 做静态检查，`run_blender main.py` 在受限进程中构建场景并返回预览图或错误。预览后若修改脚本，需要重新预览。 |
 | 独立终渲与发布 | `run_bpy.py`、`renderer.py`、`video.py` 和顶层入口 | 核对输入、轨迹、脚本及函数库摘要。重新建场渲染，验证编码、帧数、时序和画面检查结果。仅验收通过后发布成片。 |
+
+`context_policy.py` 只在编程请求副本中保留最近五轮 bash 及结果、当前文件全文和最近一次有图的预览。框架比较脚本摘要，显示匹配或过期。更早的渲染图不重复发送，原始轨迹仍然保留。按 `traj.json` 的 `call_id` 对照 `extensions.previews` 可查预览目录。
 
 命令先经过上游的 `harness_violation()` 越界检查，通过后在独立 Bash 进程中运行。支持 GNU sed、管道、重定向、heredoc 和连续命令。每轮在 `workspace/.shell/` 中处理工作文件，环境变量与当前目录变化不会带入下一轮。框架同步普通 UTF-8 文件 `main.py`（最多 200000 字节），保留 `nl -ba main.py START END` 和编辑后的行数变化提示。Shell 不继承模型密钥，文件和网络访问受进程隔离限制。部分涉及文件元数据的系统调用受限。
 
@@ -130,6 +168,7 @@ PY
 | 位置 | 用途 |
 |---|---|
 | 样例目录的 `run.log`、`run/summary.json` | 执行日志、请求次数和验收状态。失败时先查看这两份文件。 |
+| 任务目录的 `reference/` | 布局正文 first_frame_layout.py、编号图 first_frame_annotated.png 和 manifest.json。布局只包含数据，坐标以未旋转的 Blender 相机为原点，前向为 −Z。 |
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
 | 任务目录的 `traj.json` | 编程回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
