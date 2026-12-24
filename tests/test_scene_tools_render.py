@@ -32,6 +32,30 @@ for fn in vc.__all__:
         assert bs.inputs['Normal'].is_linked
         if kind!='liquid': assert bs.inputs['Base Color'].is_linked
         assert len(next(x for x in nodes if x.type=='VECT_MATH').inputs[1].default_value)==3
+plain = vc.create_ceramic('F2EFE8', .24, 0, .42, 'Plain', detail=0)
+assert len(plain.node_tree.nodes) == 2
+for style in ('glazed', 'speckled', 'rustic'):
+    ceramic = vc.create_ceramic(style=style, detail=.7, seed=42)
+    shader = next(node for node in ceramic.node_tree.nodes if node.type == 'BSDF_PRINCIPLED')
+    assert all(shader.inputs[key].is_linked for key in ('Normal', 'Base Color', 'Roughness'))
+    assert any(node.type == 'TEX_VORONOI' for node in ceramic.node_tree.nodes) == (style == 'speckled')
+for invalid in (dict(style='unknown'), dict(detail=1.1), dict(seed=True)):
+    fails(vc.create_ceramic, **invalid)
+from video_coder_harness.vc_tools._validation import STYLES
+
+for factory, styles in STYLES.items():
+    create = getattr(vc, factory)
+    fails(create, style='unknown')
+    fails(create, seed=0.1)
+    for style in styles:
+        material = create(style=style, seed=42)
+        output = next(node for node in material.node_tree.nodes if node.type == 'OUTPUT_MATERIAL')
+        assert output.inputs['Surface'].is_linked
+        assert output.inputs['Volume'].is_linked == (style == 'cloudy')
+for create in (vc.create_glass, vc.create_liquid):
+    fails(create, absorption=-1)
+    assert any(node.type == 'VOLUME_ABSORPTION' for node in create(absorption=2).node_tree.nodes)
+fails(vc.create_glass, detail=1.5)
 test_mat=vc.create_principled('#808080')
 assert abs(next(n for n in test_mat.node_tree.nodes if n.type=='BSDF_PRINCIPLED').inputs['Base Color'].default_value[0]-.21586)<.0001
 parent=bpy.data.objects.new('parent',None)

@@ -110,8 +110,11 @@ def allowed_command(command,wd,harness,timeout):
         p.write_text(body)
         return 0,'Saved main.py (%d lines)'%len(body.splitlines()),{}
     a=shlex.split(cmd)
+    if a[:1] == ['vc_help']:
+        from video_coder_harness.tool_help import guide
+        return 0, guide(a[1:], reconstruction=harness.get('reconstruction', False)), {}
     if a in (['pwd'],['ls'],['ls','-la']): return 0,'./main.py' if p.exists() else 'Empty task directory',{}
-    if not p.is_file(): raise ValueError('Write main.py first using a single cat heredoc.')
+    if not p.is_file(): raise ValueError("No main.py. Send only cat > main.py <<'EOF' followed by a newline, Python source, then EOF alone on the last line. Wait for Saved main.py.")
     if len(a)==5 and a[:3]==['nl','-ba','main.py']:
         if not all(re.fullmatch(r'[0-9]{1,10}',v) for v in a[3:]):
             raise ValueError('Use nl -ba main.py START END with positive line numbers')
@@ -130,16 +133,42 @@ def allowed_command(command,wd,harness,timeout):
         match=re.fullmatch(r'(\d+),(\d+)p',a[2])
         if match and a[1]=='-n':
             return 0,''.join(lines[int(match[1])-1:int(match[2])]),{}
-        match=re.fullmatch(r'(\d+)(?:,(\d+))?([dc])(.*)',a[2],re.S)
-        if match and a[1]=='-i':
-            start,end=int(match[1]),int(match[2] or match[1])
-            if not 1<=start<=end<=len(lines): raise ValueError('line range outside script')
+        if a[1]=='-i':
+            change = re.fullmatch(r'(?:(\d+)(?:,(\d+))?)?s/((?:\\.|[^/\\\n])+)/((?:\\.|[^/\\\n])*)/(g?)', a[2])
+            edit = re.fullmatch(r'(\d+)(?:,(\d+))?([dcai])(.*)', a[2], re.S)
+            match = change or edit
+            if not match:
+                raise ValueError("Use sed -i '18s/old/new/' main.py (literal, optional g), or 18cTEXT, 18aTEXT, 18iTEXT, 18d.")
+            start = int(match[1] or 1)
+            end = int(match[2] or match[1] or len(lines))
+            if not 1<=start<=end<=len(lines):
+                raise ValueError(f'Use line numbers 1..{len(lines)}. Inspect with nl -ba main.py.')
             before=len(lines)
-            lines[start-1:end]=[] if match[3]=='d' else [match[4].removeprefix(chr(92))+'\n']
+            removed = end-start+1
+            if change:
+                old, new = (re.sub(r'\\([/\\\[\]])', r'\1', value) for value in change.group(3,4))
+                count = -1 if change[5] else 1
+                matches = sum(line.count(old) if change[5] else int(old in line) for line in lines[start-1:end])
+                if not matches:
+                    raise ValueError('No literal match. Check spelling and spaces with nl -ba main.py.')
+                if len(new)-len(old)>0 and matches*(len(new)-len(old))>200000:
+                    raise ValueError('main.py exceeds 200000 bytes')
+                lines[start-1:end] = [line.replace(old, new, count) for line in lines[start-1:end]]
+            else:
+                operation, text = edit.group(3,4)
+                text = text.removeprefix(chr(92)).removeprefix('\n')
+                if operation == 'd' and text:
+                    raise ValueError("Delete with sed -i '10,12d' main.py only.")
+                if operation in ('a','i'):
+                    if edit[2]:
+                        raise ValueError('Use a single line number for a or i.')
+                    removed = 0
+                    lines.insert(start if operation == 'a' else start-1, text+'\n')
+                else:
+                    lines[start-1:end]=[] if operation=='d' else [text+'\n']
             body=''.join(lines)
             if len(body.encode())>200000: raise ValueError('too long')
             after=len(body.splitlines())
-            removed=end-start+1
             delta=after-before
             p.write_text(body)
             report=(f'Edited main.py\nOriginal range: {start}-{end}\nRemoved lines: {removed}\n'
@@ -147,7 +176,7 @@ def allowed_command(command,wd,harness,timeout):
             return 0,report,{}
     preview_tool='render_first_frame' if harness.get('reconstruction') else 'run_blender'
     if a not in (['check_script','main.py'],[preview_tool,'main.py']):
-        raise ValueError('Use exactly one documented command per turn. No shell chaining.')
+        raise ValueError("One command per turn. Inspect: nl -ba main.py 1 20. Edit: sed -i '10s/old/new/' main.py. No head, grep, pipes, ; or &&. Check and render separately.")
     if a[0]=='render_first_frame':
         a[0]='run_blender'
     env={'PATH':str(Path(sys.executable).parent)+':/usr/bin:/bin','VCSFT_PYTHON':sys.executable,

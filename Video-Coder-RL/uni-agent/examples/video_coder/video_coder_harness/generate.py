@@ -30,7 +30,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import yaml
-from video_coder_harness.artifact_versions import versions, document
+from video_coder_harness.artifact_versions import versions
+from video_coder_harness.tool_help import guide
 from video_coder_harness.turn_budget import first_turn, state_for, correction
 from video_coder_harness import prompt_enhance as enhancement
 from jinja2 import StrictUndefined, Template
@@ -85,7 +86,13 @@ class BudgetedModel:
     retry loop stops at once instead of backing off and retrying a refused request.
     """
 
-    def __init__(self, model, budget: CallBudget, efforts=None):
+    _log_lock = threading.Lock()
+
+    def __init__(self, model, budget: CallBudget, efforts=None, *, task_dir=None, phase='animation'):
+        self.log_path = task_dir / 'model_calls.jsonl' if task_dir else None
+        self.phase = phase
+        self.turn = 0
+        self.context_builder = None
         self.efforts = efforts or {}
         self.stage = 'plan'
         self._model = model
@@ -96,11 +103,38 @@ class BudgetedModel:
         if self._wraps_inner:
             def counted_query(*args, **kwargs):
                 self._charge()
-                return inner(*args, **kwargs)
+                self.started = time.time()
+                try:
+                    self.raw_response = inner(*args, **kwargs)
+                    return self.raw_response
+                except Exception as exc:
+                    self._log_call(self.phase, self.turn, self.requests, self.started, None, exc)
+                    raise
 
             model._query = counted_query
             if isinstance(getattr(model, "abort_exceptions", None), list):
                 model.abort_exceptions = [*model.abort_exceptions, BudgetExhausted]
+
+    def _log_call(self, phase, turn, request, started, response, error=None):
+        if not self.log_path:
+            return
+        try:
+            raw = response.model_dump(mode='json') if hasattr(response, 'model_dump') else response
+            if isinstance(raw, dict) and isinstance(raw.get('output'), list):
+                raw = {**raw, 'output': [item for item in raw['output'] if item.get('type') != 'reasoning']}
+            record = dict(phase=phase, turn=turn, request=request, timestamp=started,
+                          seconds=round(time.time()-started, 3), response=raw,
+                          status=type(error).__name__ if error else 'ok')
+            if error:
+                record['error'] = str(error)[:1500]
+                if getattr(error, 'messages', None):
+                    record['error'] = error.messages[0].get('content', record['error'])
+            line = json.dumps(clean(record), ensure_ascii=False, default=str)
+            line = re.sub(r'(?i)data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+', '[redacted]', line)
+            with self._log_lock, self.log_path.open('a', encoding='utf-8') as stream:
+                stream.write(line + '\n')
+        except Exception as exc:
+            logging.warning('Failed to log model response: %s', type(exc).__name__)
 
     def _request(self, stage, method, messages, **kwargs):
         if stage not in self.efforts:
@@ -120,7 +154,14 @@ class BudgetedModel:
     def description_request(self, messages, stats):
         self._budget.take()
         stats['n_requests']+=1
-        return self._request('enhance', self._model.describe, messages)
+        started = time.time()
+        try:
+            response = self._request('enhance', self._model.describe, messages)
+        except Exception as exc:
+            self._log_call('enhance', 1, stats['n_requests'], started, None, exc)
+            raise
+        self._log_call('enhance', 1, stats['n_requests'], started, response)
+        return response
 
     @staticmethod
     def recoverable(exc):
@@ -139,7 +180,20 @@ class BudgetedModel:
         stage = self.stage
         if self.efforts and messages and messages[-1].get('extra', {}).get('interrupt_type') == 'FormatError':
             stage = 'repair'
-        return self._request(stage, self._model.query, messages, **kwargs)
+        if self.context_builder:
+            messages = self.context_builder(messages)
+        self.turn += 1
+        self.started = time.time()
+        self.raw_response = None
+        try:
+            result = self._request(stage, self._model.query, messages, **kwargs)
+        except Exception as exc:
+            if self.raw_response is not None or not self._wraps_inner:
+                self._log_call(self.phase, self.turn, self.requests, self.started, self.raw_response, exc)
+            raise
+        self._log_call(self.phase, self.turn, self.requests, self.started,
+                       self.raw_response if self._wraps_inner else result)
+        return result
 
     def __getattr__(self, name):
         return getattr(self._model, name)
@@ -220,6 +274,7 @@ def agent_env_vars(cfg_env: dict, harness: dict) -> dict:
 
 def template_vars(cfg: dict) -> dict:
     h = cfg["harness"]
+    tools = guide(reconstruction=h.get('reconstruction', False))
     return {
         "blender_version": h["blender_version"] or "<unset>",
         "blender_available": h["blender_available"],
@@ -230,7 +285,7 @@ def template_vars(cfg: dict) -> dict:
         "script_name": h["script_name"],
         "output_video": h["output_video"],
         "visual_feedback": bool(h.get("visual_feedback")),
-        "vc_tools_documentation": document(cfg['vc_tools']['documentation']),
+        "vc_tools_documentation": tools,
         "initial_turn_budget": first_turn(cfg['agent']),
         "reconstruction": bool(h.get('reconstruction')),
         "finish_turns": cfg['agent']['finish_turns'],
@@ -457,7 +512,8 @@ def reconstruct(task, cfg, task_dir, budget, summary):
     model_cfg = deepcopy(cfg['model'])
     model_cfg['format_error_template'] = model_cfg['format_error_template'].replace(
         'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT', 'FIRST_FRAME_COMPLETE')
-    model = BudgetedModel(get_model(config=model_cfg), budget, cfg.get('stage_efforts'))
+    model = BudgetedModel(get_model(config=model_cfg), budget, cfg.get('stage_efforts'),
+                          task_dir=task_dir, phase='reconstruction')
     environment = dict(cfg['environment'], cwd=str(workspace))
     environment['env'] = agent_env_vars(environment.get('env', {}), harness)
     agent = GuardedAgent(model, get_environment(environment, default_type='local'), **options,
@@ -502,7 +558,7 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     env_cfg["cwd"] = str(workspace)
     env_cfg["env"] = agent_env_vars(env_cfg.get("env", {}), cfg["harness"])
     env = get_environment(env_cfg, default_type="local")
-    model = BudgetedModel(get_model(config=deepcopy(cfg["model"])), budget, cfg.get('stage_efforts'))
+    model = BudgetedModel(get_model(config=deepcopy(cfg["model"])), budget, cfg.get('stage_efforts'), task_dir=task_dir)
     reconstruction = {'n_requests': 0}
     stats=enhancement.stats(cfg['model']['model_name'])
     started = time.monotonic()

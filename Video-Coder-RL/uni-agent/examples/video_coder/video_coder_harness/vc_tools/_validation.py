@@ -24,6 +24,14 @@ LIMITS = dict(
     depth=(1e-6, 1000000),
 )
 INTEGERS = {"step", "segments", "frame_start", "frame_end"}
+STYLES = {
+    'create_ceramic': ('glazed', 'speckled', 'rustic'),
+    'create_glass': ('clear', 'frosted', 'scratched'),
+    'create_wood': ('classic', 'oak', 'walnut'),
+    'create_stone': ('classic', 'granite', 'marble', 'cracked'),
+    'create_fabric': ('classic', 'linen', 'plaid'),
+    'create_liquid': ('clear', 'rippled', 'cloudy'),
+}
 
 
 def require(ok, why):
@@ -156,7 +164,15 @@ def field(key, v):
 
 def argument(fn, key, value, args):
     """Handle context-sensitive contracts without loosening v1 validators."""
-    if key == "uv" and args.get("allow_outside") is True:
+    if key == 'style':
+        require(value in STYLES[fn], 'style must be one of ' + ', '.join(STYLES[fn]))
+    elif key == 'absorption':
+        require(number(value, 0, 1000), 'absorption needs a density in [0,1000]')
+    elif fn in ('create_ceramic', 'create_glass') and key == 'detail':
+        require(number(value, 0, 1), 'detail needs a number in [0,1]')
+    elif key == 'seed':
+        require(type(value) is int, 'seed needs an integer')
+    elif key == "uv" and args.get("allow_outside") is True:
         require(vector(value, 2), "uv needs two finite coordinates")
     elif key in ("allow_outside", "reverse"):
         require(type(value) is bool, key + " must be a bool")

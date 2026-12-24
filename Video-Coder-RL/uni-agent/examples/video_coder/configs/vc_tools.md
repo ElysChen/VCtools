@@ -7,13 +7,13 @@ source copying, shell command or JSON reference is needed. Bind the return value
 | Use case | Function | Result |
 |---|---|---|
 | Plain, metallic or clear-coated surface | vc.create_principled | Material |
-| Glazed ceramic | vc.create_ceramic | Material |
+| Ceramic cups, bowls and plates: glazed, speckled or rustic | vc.create_ceramic | Material |
 | Noise color ramp and bump | vc.create_noise_bump | Material |
-| Wood grain | vc.create_wood | Material |
-| Rock or mineral texture | vc.create_stone | Material |
-| Woven surface with sheen | vc.create_fabric | Material |
-| Transparent solid | vc.create_glass | Material |
-| Liquid surface, no fluid simulation | vc.create_liquid | Material |
+| Wood grain: classic, oak, walnut | vc.create_wood | Material |
+| Stone: classic, granite, marble, cracked | vc.create_stone | Material |
+| Cloth: classic, linen, plaid | vc.create_fabric | Material |
+| Glass: clear, frosted, scratched | vc.create_glass | Material |
+| Liquid: clear, rippled, cloudy (no simulation) | vc.create_liquid | Material |
 | Luminous surface | vc.create_emission | Material |
 | Revolve a radial profile around local Z | vc.lathe | mesh Object |
 | Sweep a tube with per-point radii | vc.sweep | mesh Object |
@@ -43,13 +43,13 @@ Invalid arguments raise TypeError or ValueError. Fix the indicated line and prev
 
 ```text
 vc.create_principled(color='CCCCCC', roughness=.45, metallic=0., coat=0., name='Surface')
-vc.create_ceramic(color='F2EFE8', roughness=.24, metallic=0., coat=.42, name='Ceramic')
+vc.create_ceramic(color='F2EFE8', roughness=.24, metallic=0., coat=.42, name='Ceramic', style='glazed', detail=.5, seed=0)
 vc.create_noise_bump(colors, stops=None, scale=5., detail=3., stretch=(1,1,1), roughness=.45, bump_strength=.2, bump_distance=.002, name='Noise')
-vc.create_wood(colors=('482517','A2683C'), stops=None, scale=5., detail=4., stretch=(1,1,.15), roughness=.38, bump_strength=.25, bump_distance=.001, name='Wood')
-vc.create_stone(colors=('646668','BEBBB4'), stops=None, scale=12., detail=6., stretch=(1,1,1), roughness=.72, bump_strength=.4, bump_distance=.004, name='Stone')
-vc.create_fabric(colors=('596177','949FB8'), stops=None, scale=70., detail=3., stretch=(2,1,1), roughness=.8, bump_strength=.23, bump_distance=.0008, sheen=.4, name='Fabric')
-vc.create_glass(color='FFFFFF', ior=1.45, transmission=1., roughness=.04, name='Glass')
-vc.create_liquid(color='E6F7FF', ior=1.333, transmission=.94, roughness=.065, scale=12., bump_strength=.06, bump_distance=.0006, name='Liquid')
+vc.create_wood(colors=('482517','A2683C'), stops=None, scale=5., detail=4., stretch=(1,1,.15), roughness=.38, bump_strength=.25, bump_distance=.001, name='Wood', style='classic', seed=0)
+vc.create_stone(colors=('646668','BEBBB4'), stops=None, scale=12., detail=6., stretch=(1,1,1), roughness=.72, bump_strength=.4, bump_distance=.004, name='Stone', style='classic', seed=0)
+vc.create_fabric(colors=('596177','949FB8'), stops=None, scale=70., detail=3., stretch=(2,1,1), roughness=.8, bump_strength=.23, bump_distance=.0008, sheen=.4, name='Fabric', style='classic', seed=0)
+vc.create_glass(color='FFFFFF', ior=1.45, transmission=1., roughness=.04, name='Glass', style='clear', detail=.5, seed=0, absorption=0.)
+vc.create_liquid(color='E6F7FF', ior=1.333, transmission=.94, roughness=.065, scale=12., bump_strength=.06, bump_distance=.0006, name='Liquid', style='clear', seed=0, absorption=0.)
 vc.create_emission(color='FFFFFF', strength=1., name='Emission')
 
 vc.lathe(profile_rz, segments=48, name='Lathe', material=None, parent=None, location=(0,0,0), rotation=(0,0,0), smooth=True, caps=True)
@@ -78,8 +78,19 @@ obj.data.materials. color is six sRGB hex digits, optional #. colors is a list o
 of 2–16 such strings. stops defaults to even spacing or must match colors in length and
 strictly increase within [0,1]. stretch multiplies object texture coordinates by three
 positive values. roughness, metallic, coat, transmission, sheen and bump_strength are
-in [0,1]. ior is in [1,4], scale in [1e-6,100000], detail in [0,15], bump_distance
+in [0,1]. ior is in [1,4], scale in [1e-6,100000], noise detail in [0,15], bump_distance
 in [0,1000] scene units, emission strength in [0,1000000].
+
+Choose style from the selection guide. Integer seed fixes placement. Ceramic and glass detail
+is strength in [0,1] (0 = plain), not noise detail. Ceramic: speckled = flecks, rustic = coarse clay.
+Wood styles control grain, not color. Set colors explicitly. Glass/liquid absorption is density
+per scene unit [0,1000], default off; use tinted color and closed volumes. Cloudy adds scattering.
+Examples: `vc.create_wood(style='oak', seed=2)`, `vc.create_glass(style='frosted', detail=.6)`.
+Example for a speckled cup (no handle):
+```python
+glaze = vc.create_ceramic(color='F2EFE8', style='speckled', detail=.7, seed=42)
+cup = vc.lathe([(0,0),(.035,0),(.04,.12),(.037,.12),(.032,.005),(0,.005)], material=glaze, caps=False)
+```
 
 Geometry functions create and link one mesh to the scene. material is a Material or None.
 parent is an Object or None. location is parent-local XYZ, rotation is XYZ Euler radians.
@@ -103,6 +114,8 @@ as sweep per path and 200000 vertices total. Group by material.
 interpolate takes 2..10000 strictly increasing (time, value) pairs. Values are
 all scalars or equal-length vectors. Out-of-range t returns the nearest endpoint.
 LINEAR, STEP (hold), SMOOTHSTEP (ease) or CATMULL_ROM (smooth, can overshoot).
+
+<!-- animation-only -->
 keyframe_track accepts 2..10000 increasing (integer frame, XYZ) pairs in scene
 range. property is location, rotation_euler (XYZ radians) or scale. Use a fresh
 channel without drivers, NLA, multi-slot or shared actions. LINEAR, BEZIER or CONSTANT.
@@ -119,6 +132,7 @@ path_function(frame) -> path plus radii as a list/tuple or a function of frame.
 Keep counts, order, winding and correspondence fixed. Avoid coincident neighbors
 and reversals. Return coordinates only, create no objects inside callbacks.
 Both use morph_track frame limits and linear shape keys.
+<!-- /animation-only -->
 
 Use exactly one of camera (PERSP/ORTHO Object) or camera_params (perspective dict
 with location XYZ, rotation XYZ Euler radians, fov_x in [0.0001, pi-0.0001] radians,
@@ -145,6 +159,7 @@ for i in range(3):
 base = vc.on_plane((.5,.6), (0,0,0), (0,0,1), camera=cam)
 ```
 
+<!-- animation-only -->
 For an 80-frame shot, vary a path without writing vertex animation:
 
 ```python
@@ -155,3 +170,4 @@ def path(frame):
 
 stem = vc.sweep_track(path, [0.08, 0.055, 0.02], step=2)
 ```
+<!-- /animation-only -->

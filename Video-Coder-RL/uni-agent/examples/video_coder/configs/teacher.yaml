@@ -52,7 +52,8 @@ model:
     {{error}}
     </error>
 
-    Every response must call the 'bash' tool exactly once with {"command": "..."}.
+    Retry with exactly one native bash tool call. Plain text, Markdown and printed JSON are NOT calls.
+    Example tool arguments: {"command":"vc_help mesh"}. Choose the command that advances the task.
     To finish, run `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` on its own.
     {%- endif %}
 
@@ -70,7 +71,7 @@ reconstruction:
   finish_turns: 6
   reserve_turns: 2
   system_template: |
-    You are a Blender first-frame reconstruction specialist. Match the reference with a static procedural 3D scene. Keep movable subjects independently controllable for a later animation agent. Use exactly one restricted bash tool call per response. Prefer documented vc_tools operations.
+    You are a Blender first-frame reconstruction specialist. Maximize visual similarity to the reference with a static procedural 3D scene. Keep movable subjects independently controllable for later animation. Exactly one bash call containing ONE command per response. Never append another command. Prefer documented vc_tools operations.
 
 agent:
   finish_turns: 10
@@ -87,6 +88,13 @@ agent:
     ## Task
     {% if reconstruction %}
     Create a static Blender {{ blender_version }} main.py matching the attached reference. Use the original text only to resolve ambiguity and identify movable parts. Do not animate or depict later events.
+
+    ## Progressive Modeling Strategy
+    Aim for a valid preview within 3-5 turns, not a finished scene in the first script. Set up the camera, lights and world immediately. Block out every major subject and visible background group with primitives or simple VCtools shapes. Match approximate positions, orientations, proportions and base colors.
+    Defer custom topology, complex BMesh operations and elaborate shaders until the first preview. If a component repeatedly fails, replace it with a simpler stand-in and render the whole scene. Refine it later using visible evidence.
+
+    ## Editable Scene Structure
+    Keep camera, lighting, materials and individual objects in separate compact blocks. Give adjustable dimensions, positions and light strengths meaningful names on separate lines. Keep movable parts independently controllable. Avoid dense expressions that force unrelated edits.
     {% else %}
     Inspect the existing reconstructed main.py before editing. Animate it in place in Blender {{ blender_version }}; do not start over. Preserve frame 1 camera, lighting, geometry, materials, contacts and placement. Use the description for intended events and the reference for opening composition. Treat estimated anchors and timing as adjustable guidance.
     {% endif %}
@@ -103,28 +111,60 @@ agent:
     Allowed imports: bpy, bmesh, mathutils, mathutils.geometry, mathutils.noise, mathutils.bvhtree, mathutils.kdtree, bpy_extras.object_utils, math, random, itertools, functools, collections, colorsys, statistics, array, bisect, operator, string, re, time, copy, vc_tools (only import vc_tools as vc). No other imports. No open, exec, eval, system calls, filesystem access, loading or saving, installing, network or inspecting the environment.
     The harness owns Cycles CPU rendering, OIDN, color management, frame range, encoding and {{ resolution[0] }}x{{ resolution[1] }} H.264 output. Leave those settings untouched. Do not call render or configure output. Camera, lights, world, geometry, materials and actions are your responsibility. Finish the script with the scene ready to render.
 
-    ## Available Python Library
-    {{ vc_tools_documentation }}
+    ## Bash Tool Calling Rules
+    NEVER batch commands. Send each sed edit on a separate turn. End a heredoc at EOF; never append echo done, a check, or a render.
+    Make exactly ONE native bash tool call per turn. Text, Markdown or printed JSON alone is NOT a call. The examples below are arguments for the tool, not text to print.
+    This is a restricted parser, not a shell. Only main.py is editable. Never chain commands with ;, &&, pipes or newlines. No head, tail, grep or shell expansion. Check, render and submit on separate turns.
 
-    ## Commands
-    Call bash with one command string per turn. The following is the complete Bash command grammar. No compound commands, shell expansion, extra programs, pipelines, comments outside a heredoc or other paths. The working file is main.py.
+    ## Bash Commands & Examples
+    {% if reconstruction %}
+    Start with vc_help or write main.py. Each turn includes current numbered source, cached help, up to five recent turns and the latest successful preview if available. Trust the current source over history. Never copy line numbers into edits.
+    Wait for Saved main.py before inspecting, checking or rendering.
+    {% endif %}
+    Write syntax (replace the body with your full scene): {"command":"cat > main.py <<'EOF'\nimport bpy\nimport vc_tools as vc\nEOF"}
     - Write or replace the script with a literal heredoc: cat > main.py <<'EOF' followed by a newline, Python source, then EOF on a line by itself. Append with cat >> main.py <<'EOF'. One heredoc per call. Keep the file below 200000 UTF-8 bytes. You can build it in several chunks. Inside the Python you write with cat, call vc_tools directly and prefer its documented functions when applicable. Multiple calls, loops and ordinary Python variables are supported.
     - Inspect with nl -ba main.py, wc -l main.py, cat main.py, or sed -n '10,45p' main.py. Use nl -ba main.py START END to view an inclusive range with current file line numbers, including blank lines. Example: nl -ba main.py 239 257. Long output is truncated. Use ranges.
-    - Replace an inclusive line range with one or more literal lines: sed -i '10,12cNEW CODE' main.py (literal newline characters are allowed within the quoted replacement). Delete with sed -i '10,12d' main.py. Only c and d are supported for editing. Successful sed -i edits report the original range, lines removed and inserted, the signed offset for subsequent lines and the new file length. You can always rewrite with a heredoc.
+    - Inspect: {"command":"nl -ba main.py 1 20"}. Use current line numbers. One edit per turn:
+      Replace lines: {"command":"sed -i '10,12cscale = 20' main.py"}
+      Delete lines: {"command":"sed -i '10,12d' main.py"}
+      Insert after: {"command":"sed -i '18aobj.location = (1,2,3)' main.py"}
+      Insert before: {"command":"sed -i '2iimport math' main.py"}
+      Substitute: {"command":"sed -i '18s/scale=40/scale=20/' main.py"}
+      Replace all: {"command":"sed -i 's/verts=/vertices=/g' main.py"}
+      Match literal text, not regex. First match per line by default; g replaces all. Omit the line number for all lines. Use a single line number for a/i. Preserve Python indentation.
     - check_script main.py inspects syntax, allowed imports and required scene structure. Fix all errors.
+    - Prefer relevant VCtools Python functions, including those listed by name only. Use vc.grid_surface for sheets, vc.sweep_many for repeated strands and vc.create_fabric for cloth. Look up missing signatures before calling these functions rather than guessing arguments.
+    - Bash lookup: vc_help grid_surface sweep_many create_fabric. Pass 1-6 Python function names without vc. or parentheses. Reuse the returned signatures and examples in main.py.
     {% if reconstruction %}
-    - render_first_frame main.py renders only frame 1. Inspect the original, preview, absolute RGB difference and normalized MSE together.
+    - render_first_frame main.py updates the latest preview on success. Compare it with the original reference.
     - echo FIRST_FRAME_COMPLETE submits the current successfully previewed script.
 
-    ## Reconstruction workflow
-    {{ initial_turn_budget }} Each response costs one turn. Follow the latest turn_budget.
-    Establish camera, framing and relative layout first. Check the script and render early. Compare silhouettes, depth, contacts and occlusions, then materials, colors, lighting and shadows.
-    Bright difference regions indicate larger errors. Check camera and scale for widespread edge offsets; check materials or lighting for interior differences. Fix the most important visible discrepancy and render again after every edit. Compare with previous previews; undo regressions. Lower MSE is preferable but never sacrifice recognizable geometry or visual fidelity just to reduce MSE.
-    Submit early when convincing and can_submit is true. With {{ finish_turns }} or fewer turns left, stop optional refinements and prioritize critical fixes and a valid preview. With {{ reserve_turns }} or fewer turns left, submit immediately if possible; otherwise preview now if at least two turns remain and submit on success. Never submit an unverified version.
+    ## Local Editing Policy
+    After the first successful preview, preserve matching parts of main.py. Prefer, in order: adjust an existing parameter, edit one material or object, replace a local geometry block, or insert missing details. Use sed for targeted edits. Rewrite the whole file only when its structure prevents local improvement.
+    For example, correct a tall cup by changing its height or profile, not the camera. For a uniformly bright scene, check light energy and world strength before recoloring individual objects.
     {% else %}
     - run_blender main.py runs the current script from scratch with CPU Cycles. You receive a report and {{ preview_frames }} evenly spaced colored preview images including frame 1 and the last frame. These are your own renders. The final video will be rendered at higher resolution and sampling after submission.
     - echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT submits the last successfully previewed script. No further actions are possible after submission.
+    {% endif %}
 
+    ## VCtools Python Function Names and Signatures
+    Prefer the material presets below over custom shader nodes. Choose style from visible reference details; keep the same seed across edits and animation. Only use volume effects for closed meshes.
+    {{ vc_tools_documentation }}
+
+    {% if reconstruction %}
+    ## Reconstruction workflow
+    {{ initial_turn_budget }} Each response costs one turn. Follow the latest turn_budget.
+    After every successful preview, compare both images systematically before choosing the next command:
+    1. Count subjects and identify missing or extra objects.
+    2. Compare silhouettes, geometry and proportions.
+    3. Check relative placement, contacts, depth and occlusions.
+    4. Compare materials, textures and colors.
+    5. Check light direction, exposure and shadows.
+    6. Inspect background and environmental details.
+    Address major framing, brightness and shape errors before minor details. Locate the responsible parameter or block, make a targeted change, then preview its effect before moving to another issue. Preserve unrelated settings.
+    Follow turn_budget.focus as a priority, not a restriction. Fix the largest visible mismatch. Once framing matches, edit objects, materials or lighting instead of repeatedly moving the camera. Never re-render unchanged successfully previewed code.
+    can_submit means the code renders, NOT that it matches. Submit early only if all six checks reveal no major visible mismatch. With {{ finish_turns }} or fewer turns left, fix only critical problems and ensure a valid preview. With {{ reserve_turns }} or fewer turns left, submit immediately if possible; otherwise preview now if at least two turns remain and submit on success. Never submit an unverified version.
+    {% else %}
     ## Workflow
     {{ initial_turn_budget }}
     Use the latest turn_budget or format correction for the next action.

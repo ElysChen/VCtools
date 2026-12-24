@@ -22,9 +22,8 @@ def feedback(reference, directory, output, detail):
     difference.save(diff_path)
     detail['mse'] = sum(ImageStat.Stat(difference).sum2) / (3 * target.width * target.height * 255**2)
     text = output.partition('<MSWEA_MULTIMODAL_CONTENT>')[0].rstrip()
-    parts = [f"RGB MSE (0..1): {detail['mse']:.10g}", text]
-    for caption, path in [('Original reference', reference), ('Reconstructed frame 1', preview),
-                          ('Absolute RGB difference', diff_path)]:
+    parts = [text]
+    for caption, path in [('Original reference', reference), ('Reconstructed frame 1', preview)]:
         parts.extend([caption, '<MSWEA_MULTIMODAL_CONTENT><CONTENT_TYPE>image_url</CONTENT_TYPE>'
                       + image_data_url(path) + '</MSWEA_MULTIMODAL_CONTENT>'])
     return '\n'.join(parts)

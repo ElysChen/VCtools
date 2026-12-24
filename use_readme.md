@@ -158,7 +158,7 @@ bash run_our_bmk.sh --qwen --run-id "staged_$(date +%Y%m%d_%H%M%S)" \
 | 样例目录的 `run.log`、`run/summary.json` | 执行日志、请求次数和验收状态。失败时先查看这两份文件。 |
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
-| 任务目录的 `reconstruction_traj.json`、`reconstruction.json` | 重建轨迹、轮次和 MSE 历史。`comparisons` 按预览顺序记录相对路径，与 `mse_history` 一一对应。每次有图的预览保存 `comparison.png`（左至右：缩放到预览尺寸的原图、重建图、绝对 RGB 差值图）和 `difference.png`。拼图只作日志，不额外发给模型。 |
+| 任务目录的 `reconstruction_traj.json`、`reconstruction.json` | 重建轨迹、轮次和 MSE 历史。`comparisons` 按预览顺序记录相对路径，与 `mse_history` 一一对应。模型只看原图和重建图。`comparison.png`（原图、重建图、绝对 RGB 差值图）、`difference.png` 和 MSE 仅供日志分析。 |
 | 任务目录的 `reconstructed_main.py` | `echo FIRST_FRAME_COMPLETE` 提交已预览版本后的快照。两分支完成后，动画直接编辑原 `workspace/main.py`；首帧未成功提交则不进入动画。 |
 | 任务目录的 `traj.json` | 动画回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
 | 任务目录的 `workspace/previews/` | 各次预览的图片和报告。 |

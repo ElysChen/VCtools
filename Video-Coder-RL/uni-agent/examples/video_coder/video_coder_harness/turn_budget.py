@@ -30,6 +30,22 @@ def state_for(agent, used, can_submit):
     )
 
 
+def reconstruction_focus(state):
+    if state['priority'] in ('submit', 'reserve'):
+        return 'Submit now if eligible; otherwise get a valid preview before submission.'
+    if state['priority'] == 'finish':
+        return 'Stop optional edits. Fix critical issues and secure a valid preview.'
+    for end, focus in (
+        (6, 'Build the complete scene and obtain an early preview.'),
+        (13, 'Correct framing, subject count, missing objects and spatial layout.'),
+        (20, 'Refine geometry, silhouettes, proportions, contacts and occlusions.'),
+        (27, 'Match materials, textures, colors, light direction, exposure and shadows.'),
+    ):
+        if state['next_turn'] <= end:
+            return focus
+    return 'Refine background and environment details; review all six checks and fix remaining mismatches.'
+
+
 def first_turn(config):
     state = state_for(config, 0, False)
     if not state["limit"]:

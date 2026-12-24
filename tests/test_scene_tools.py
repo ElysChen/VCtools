@@ -47,6 +47,82 @@ class Tests(unittest.TestCase):
                 [p.default for p in real.parameters.values() if p.default is not inspect.Parameter.empty])
         self.assertEqual(set(vc.__all__),{n for n in vc.__all__ if callable(getattr(vc,n))})
 
+    def test_reconstruction_documentation(self):
+        full = g.template_vars(self.cfg)['vc_tools_documentation']
+        stage = dict(self.cfg, harness=dict(self.cfg['harness'], reconstruction=True))
+        static = g.template_vars(stage)['vc_tools_documentation']
+        for name in vc.__all__:
+            self.assertRegex(full, r'vc\.' + name + r'\b')
+            if name.endswith('_track'):
+                self.assertIn('vc.' + name + '(', full)
+            self.assertEqual(bool(re.search(r'vc\.' + name + r'\b', static)), not name.endswith('_track'))
+        self.assertEqual(len(re.findall(r'^vc\.\w+\(', static, re.M)), 8)
+        self.assertEqual(len(re.findall(r'^vc\.\w+\(', full, re.M)), 12)
+        self.assertNotIn('```python', full)
+        self.assertIn('vc.lathe(', static)
+        self.assertNotIn('vc.grid_surface(', static)
+        self.assertNotIn('_track', static)
+        self.assertNotIn('```python', static)
+        self.assertNotIn('80-frame shot', static)
+        self.assertNotIn('animation-only', full + static)
+
+    def test_reconstruction_feedback(self):
+        from video_coder_harness.first_frame import feedback
+        from video_coder_harness.models import image_data_url
+        reference = self.d / 'reference.png'
+        preview = self.d / 'frame-001.jpg'
+        Image.new('RGB', (8, 8), 'white').save(reference)
+        Image.new('RGB', (4, 4), 'black').save(preview)
+        detail = {'ok': True}
+        result = feedback(reference, self.d, 'OK<MSWEA_MULTIMODAL_CONTENT>old', detail)
+        self.assertEqual(result.count('<MSWEA_MULTIMODAL_CONTENT>'), 2)
+        self.assertLess(result.index(image_data_url(reference)), result.index(image_data_url(preview)))
+        self.assertNotRegex(result.lower(), 'difference|mse')
+        self.assertEqual(detail['mse'], 1.0)
+        self.assertTrue((self.d / 'difference.png').is_file())
+        with Image.open(self.d / 'comparison.png') as comparison:
+            self.assertEqual(comparison.size, (12, 4))
+
+    def test_restricted_edits(self):
+        self.p.write_text('verts=[1]; verts=[2]\nscale=40\n')
+        for expression in [r's/verts=\[/vertices=[/g', '2s/40/20/', '1iimport math', '3ax = 1', '4cx = 2', '1d']:
+            allowed_command(f"sed -i '{expression}' main.py", self.d, {}, 1)
+        expected = 'vertices=[1]; vertices=[2]\nscale=20\nx = 2\n'
+        self.assertEqual(self.p.read_text(), expected)
+        for bad in ['1,2afoo', '0ibar', 's/missing/text/', '1s/x/y/e', '1d;2d']:
+            with self.assertRaises(ValueError):
+                allowed_command(f"sed -i '{bad}' main.py", self.d, {}, 1)
+        self.assertEqual(self.p.read_text(), expected)
+
+    def test_vc_help(self):
+        self.p.unlink()
+        harness = dict(reconstruction=True)
+        code, text, _ = allowed_command('vc_help lathe grid_surface', self.d, harness, 1)
+        self.assertEqual(code, 0)
+        self.assertIn('vc.lathe(profile_rz', text)
+        self.assertIn('vc.grid_surface(rows', text)
+        self.assertNotIn('vc.create_wood', text)
+        examples = re.findall(r'```python\n(.*?)```', text, re.S)
+        self.assertEqual(len(examples), 2)
+        for name, example in zip(('lathe', 'grid_surface'), examples):
+            self.assertIn('# ', example)
+            self.assertIn('vc.' + name + '(', example)
+            ast.parse(example)
+        self.assertFalse(self.p.exists())
+        for command in ('vc_help', 'vc_help morph_track', 'vc_help unknown', 'vc_help ../main.py',
+                        'vc_help lathe; ls', 'vc_help' + ' lathe' * 7):
+            with self.assertRaises(ValueError):
+                allowed_command(command, self.d, harness, 1)
+        names = ['keyframe_track', 'morph_track', 'loft_track', 'sweep_track', 'lathe']
+        code, text, _ = allowed_command('vc_help ' + ' '.join(names), self.d, {}, 1)
+        self.assertEqual(code, 0)
+        examples = re.findall(r'```python\n(.*?)```', text, re.S)
+        self.assertEqual(len(examples), len(names))
+        for name, example in zip(names, examples):
+            self.assertIn('vc.' + name + '(', example)
+            ast.parse(example)
+        self.assertFalse(self.p.exists())
+
     def test_interpolation(self):
         k=[(1,1),(4,7),(8,15)]
         for mode in ("LINEAR","STEP","SMOOTHSTEP","CATMULL_ROM"):

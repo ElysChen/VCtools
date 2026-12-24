@@ -10,6 +10,7 @@
 import difflib
 import re
 import shlex
+from collections import deque
 
 from minisweagent.agents.default import AgentConfig, DefaultAgent
 from minisweagent.exceptions import LimitsExceeded
@@ -20,7 +21,7 @@ from minisweagent import __version__
 from minisweagent.exceptions import Submitted
 from video_coder_harness.execution_policy import digest,allowed_command
 from video_coder_harness.artifact_versions import versions,library_digest
-from video_coder_harness.turn_budget import state_for,correction
+from video_coder_harness.turn_budget import state_for,correction,reconstruction_focus
 LIB_VERSION=library_digest()
 REV=hashlib.sha256(LIB_VERSION.encode()+b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py')))).hexdigest()
 
@@ -29,7 +30,7 @@ def clean(data):
         return {k:clean(v) for k,v in data.items() if k.lower() not in {'api_key','authorization','token','password','secret','encrypted_content'}}
     if isinstance(data,list): return [clean(v) for v in data]
     if isinstance(data,str):
-        for k in ('OPENAI_API_KEY','GPT_API_KEY'):
+        for k in ('OPENAI_API_KEY','GPT_API_KEY','QWEN_API_KEY'):
             secret=os.getenv(k)
             if secret: data=data.replace(secret,'[redacted]')
     return data
@@ -152,7 +153,7 @@ def harness_violation(command: str, harness_markers: list[str], workdir: str = "
 
 
 BLOCKED = "BLOCKED: {reason}. Use a single documented command on main.py only."
-REPEAT_WARNING = ("\n\nWARNING: this is the {n}th consecutive near-identical command with the same result. Repeating "
+REPEAT_WARNING = ("\n\nWARNING: {n} consecutive near-identical commands produced the same result. Repeating "
                   "it will not help: read the output, then change the script or your approach. The task ends after "
                   "{stop} repetitions.")
 
@@ -189,6 +190,54 @@ class GuardedAgent(DefaultAgent):
         self.max_repeats = 0
         self._last: tuple[str, str] | None = None
         self._repeats = 0
+        if self.config.reconstruction_image:
+            self.recent = deque(maxlen=5)
+            self.help_docs = {}
+            self.latest_preview = None
+            self.model.context_builder = self.reconstruction_context
+
+    def reconstruction_context(self, messages):
+        from .models import image_data_url
+        workspace = Path(self.config.workdir)
+        script = workspace / 'main.py'
+        code = '(not written yet)'
+        if script.is_file():
+            code = '\n'.join(f'{number:5} {line}' for number, line in enumerate(script.read_text().splitlines(), 1))
+        sections = list(self.help_docs.values())
+        sections.append('Current main.py (line numbers are not source):\n' + code)
+        sections.append('Recent turns, oldest first:\n' + '\n'.join(self.recent))
+        parts = [dict(type='input_text', text='\n\n'.join(sections))]
+        if self.latest_preview:
+            current = self.latest_preview['script_sha256'] == digest(script)
+            label = 'current main.py' if current else 'older code; render again before submitting'
+            preview = workspace / self.latest_preview['directory'] / 'frame-001.jpg'
+            parts.extend([dict(type='input_text', text=f'Latest successful preview ({label})'),
+                          dict(type='input_image', image_url=image_data_url(preview), detail='auto')])
+        budget = state_for(self.config.model_dump(), self.n_calls - 1, self.can_submit())
+        budget['focus'] = reconstruction_focus(budget)
+        parts.append(dict(type='input_text', text='Current turn_budget (overrides initial budget): ' + json.dumps(budget)))
+        return [*messages[:2], dict(role='user', content=parts)]
+
+    def remember_turn(self, actions, outputs):
+        from .tool_help import guide
+        records = []
+        for action, output in zip(actions, outputs):
+            command = str(action.get('command', ''))
+            result = output['output'].partition('<MSWEA_MULTIMODAL_CONTENT>')[0].rstrip()
+            if output['returncode'] == 0:
+                if result.startswith('vc.') and shlex.split(command)[:1] == ['vc_help']:
+                    for name in shlex.split(command)[1:]:
+                        self.help_docs[name] = guide([name])
+                    continue
+                if result.startswith('Saved main.py'):
+                    command = command.split('\n', 1)[0] + ' [body omitted]'
+                if output['extra'].get('ok') and output['extra'].get('directory'):
+                    self.latest_preview = output['extra']
+            if len(result) > 10000:
+                result = result[:5000] + '\n... truncated ...\n' + result[-5000:]
+            records.append(f"{command}\nreturncode={output['returncode']}: {result}")
+        if records:
+            self.recent.append(f'Turn {self.n_calls}: ' + '\n'.join(records))
 
     def can_submit(self):
         if not self.preview_hash or self.preview_library!=self.artifacts['vc_tools_sha256']:
@@ -203,6 +252,8 @@ class GuardedAgent(DefaultAgent):
         msgs=[]
         for msg in args:
             if msg.get('role')=='user' and msg.get('extra',{}).get('interrupt_type')=='FormatError':
+                if self.config.reconstruction_image:
+                    self.recent.append(f"Turn {self.n_calls}: FormatError: " + msg['content'][-1]['text'])
                 parts=[dict(p) for p in msg['content']]
                 parts[-1]['text']+=correction(self.next_budget())
                 msg={**msg,'content':parts}
@@ -269,7 +320,10 @@ class GuardedAgent(DefaultAgent):
             if cmd.strip()==submit:
                 if not self.can_submit(): raise ValueError('Preview the current main.py successfully before submitting.')
                 raise Submitted({'role':'exit','content':'','extra':{'exit_status':'Submitted','submission':''}})
-            preview=cmd.split()==['render_first_frame' if reference else 'run_blender','main.py']
+            preview = not cmd.lstrip().startswith('cat') and shlex.split(cmd) == [
+                'render_first_frame' if reference else 'run_blender', 'main.py']
+            if reference and preview and self.can_submit():
+                raise ValueError('Unchanged main.py already rendered. Use the existing preview. Fix a visible mismatch or submit if visually satisfactory.')
             if preview:
                 self.preview_hash=self.preview_library=None
             rc,out,detail=allowed_command(cmd,wd,json.loads(self.env.config.env['VCSFT_HARNESS']),self.env.config.timeout)
@@ -305,17 +359,22 @@ class GuardedAgent(DefaultAgent):
             outputs = [self._execute(a) for a in actions]  # env.execute raises Submitted on the submit command
         stop = False
         for action, output in zip(actions, outputs):
-            key = (str(action.get("command", "")), _normalize_output(output.get("output", "")))
+            text = output.get('output', '')
+            if self.config.reconstruction_image:
+                text = text.partition('<MSWEA_MULTIMODAL_CONTENT>')[0]
+            key = (str(action.get("command", "")), _normalize_output(text))
             same = (self._last is not None and key[1] == self._last[1]
                     and difflib.SequenceMatcher(None, key[0][:3000], self._last[0][:3000]).ratio() >= self.config.repeat_similarity)
             self._repeats = self._repeats + 1 if same else 1
             self._last = key
             self.max_repeats = max(self.max_repeats, self._repeats)
             if self._repeats >= self.config.repeat_warn:
-                output["output"] = (output.get("output") or "") + REPEAT_WARNING.format(
-                    n=self._repeats, stop=self.config.repeat_stop or "never")
+                warning = REPEAT_WARNING.format(n=self._repeats, stop=self.config.repeat_stop or 'never')
+                output['output'] = warning.strip() + '\n' + output['output'] if self.config.reconstruction_image else text + warning
             if self.config.repeat_stop and self._repeats >= self.config.repeat_stop:
                 stop = True
+        if self.config.reconstruction_image:
+            self.remember_turn(actions, outputs)
         tv = self.get_template_vars(turn_budget=self.next_budget())
         if getattr(self.model, 'efforts', None):
             if not outputs or any(output['returncode'] for output in outputs):
