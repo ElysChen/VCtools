@@ -146,7 +146,6 @@ def run_queue(sf, key, sources, base):
 
 
 def main():
-    os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--enhanced-01", required=True, type=check_id)
     p.add_argument("--raw-01", required=True, type=check_id)

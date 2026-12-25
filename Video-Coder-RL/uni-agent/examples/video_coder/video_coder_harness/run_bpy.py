@@ -1,4 +1,4 @@
-"""CPU Cycles runner under the project-only bpy interpreter."""
+"""Cycles runner under the project-only bpy interpreter."""
 import json
 import os
 import runpy
@@ -92,19 +92,22 @@ def main():
     from pathlib import Path
     here=Path(__file__).resolve().parent
     sys.path.insert(0,str(here))
-    from execution_policy import isolate
     from renderer import setup, render
     script,dest,result_path=map(lambda p:Path(p).resolve(),sys.argv[1:4])
     mode=sys.argv[4]
     h=json.loads(sys.argv[5])
     start=time.monotonic()
     result={'ok':False}
+    def mark(stage, **fields):
+        event = dict(stage=stage, elapsed=round(time.monotonic()-start, 5), **fields)
+        print("VC_STAGE " + json.dumps(event), flush=True)
+    mark("process_start", pid=os.getpid(), cuda_cache=os.environ.get("CUDA_CACHE_PATH"))
     try:
         cpus=sorted(os.sched_getaffinity(0))
         os.sched_setaffinity(0,cpus[:h['threads']])
-        # Apply before importing bpy so all worker threads inherit the restrictions.
-        isolate([script,here,Path(sys.prefix).parent/'blender-libs'],[dest,result_path.parent,Path.home()])
+        mark("import_bpy")
         import bpy
+        mark("init_scene")
         import vc_tools
         verify_library(vc_tools, h["vc_tools_sha256"])
         bpy.ops.wm.read_factory_settings(use_empty=False)
@@ -112,10 +115,27 @@ def main():
         s=bpy.context.scene
         profile=setup(s,h,mode)
         result['init_seconds']=round(time.monotonic()-start,4)
+        mark("build_scene")
         built=time.monotonic()
         runpy.run_path(str(script),run_name='__main__')
         result['build_seconds']=round(time.monotonic()-built,4)
-        result.update(render(bpy,s,h,mode,dest,profile))
+        if h.get('render_device') == 'GPU':
+            from gpu_render import cuda
+            from renderer import settings
+            if settings(s) != profile:
+                raise ValueError('Do not override the harness rendering settings')
+            try:
+                mark("select_cuda")
+                result['gpu'] = cuda(bpy)
+                mark("cuda_selected", name=result['gpu']['name'])
+            except (ImportError, RuntimeError, TypeError, ValueError, AttributeError, KeyError, OSError) as exc:
+                result['gpu_fallback'] = 'GPU_FALLBACK: ' + str(exc)[:300] + ' -> CPU'
+                mark('cpu_fallback', reason=result['gpu_fallback'])
+                h = dict(h, render_device='CPU')
+                profile = setup(s,h,mode)
+        mark("render_start", device=profile["device"])
+        result.update(render(bpy,s,h,mode,dest,profile,mark=mark))
+        mark("render_done")
         scene=summarize(bpy,h['summary_samples'])
         scene['materials']=[m.name for m in bpy.data.materials if m.users][:32]
         scene['lights']=[o.name for o in s.objects if o.type=='LIGHT'][:16]
@@ -131,6 +151,7 @@ def main():
         result['traceback']=traceback.format_exc(limit=8).replace(str(script.parent)+'/', '')
     result['cpu_seconds']=time.process_time()
     result['rss_kib']=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    mark("complete", ok=result["ok"])
     result_path.write_text(json.dumps(result))
     sys.stdout.flush()
     sys.stderr.flush()

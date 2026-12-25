@@ -1,12 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-umask 077
 # Only pass explicit API and input settings into the private runtime.
 unset CDPATH
 R="$(/usr/bin/dirname -- "$(/usr/bin/realpath -e -- "$0")")"
 for name in $(compgen -e); do
     case "$name" in
-        GPT_API_KEY|GPT_API_BASE|VC_MODEL|VC_OPENVID_ROOT) ;;
+        GPT_API_KEY|GPT_API_BASE|VC_MODEL|VC_RENDER_DEVICE|VC_CUDA_STORE|CUDA_VISIBLE_DEVICES|VC_OPENVID_ROOT) ;;
         *) export -n "$name" ;;
     esac
 done

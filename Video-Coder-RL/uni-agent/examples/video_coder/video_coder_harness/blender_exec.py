@@ -1,4 +1,4 @@
-"""Validated CPU Cycles previews and independent final renders."""
+"""Validated Cycles previews and independent final renders."""
 import os, json, sys, tempfile, time, subprocess, base64, uuid
 from pathlib import Path
 from video_coder_harness import video
@@ -7,6 +7,23 @@ from video_coder_harness.execution_policy import child,digest
 from video_coder_harness.static_check import check_file
 
 RUN_BPY=Path(__file__).with_name('run_bpy.py')
+def render_diagnostics(report, log, *, keep_tail=False):
+    events = []
+    for line in log.splitlines():
+        if not line.startswith("VC_STAGE "):
+            continue
+        try:
+            entry = json.loads(line[9:])
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("stage"), str):
+            events.append(entry)
+    report["stage_events"] = events[-256:]
+    report["last_stage"] = events[-1]["stage"] if events else "launch"
+    if keep_tail:
+        report["blender_log_tail"] = log[-6000:]
+
+
 def content_problems(stats,scene):
     issues=[]
     if sum(v<2 for v in stats['std'])>len(stats['std'])/2: issues.append('Mostly blank image')
@@ -43,7 +60,17 @@ def execute(script,cwd,harness,mode='final'):
             stage=Path(td)/'frames'
             stage.mkdir()
             cmd=[h['bpy_python'],str(RUN_BPY),str(script),str(stage),str(res),mode,json.dumps(h)]
-            rc,log=child(cmd,limit,{'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},wd,group=not preview)
+            env = {'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+            if 'cuda_visible_devices' in h:
+                env['CUDA_VISIBLE_DEVICES'] = h['cuda_visible_devices']
+            if h.get('render_device') == 'GPU' and h.get('cuda_cache_id'):
+                env['VC_CUDA_CACHE_ID'] = h['cuda_cache_id']
+            try:
+                rc,log=child(cmd,limit,env,wd,group=not preview)
+            except subprocess.TimeoutExpired as e:
+                render_diagnostics(report,(e.output or b'').decode('utf-8','replace'),keep_tail=True)
+                raise
+            render_diagnostics(report,log,keep_tail=pre or bool(rc))
             if not res.exists(): raise RuntimeError(f'Blender rc={rc}: '+log[-900:])
             run=json.loads(res.read_text())
             report.update({k:v for k,v in run.items() if k!='ok'})
@@ -58,8 +85,10 @@ def execute(script,cwd,harness,mode='final'):
                 if item.is_symlink() or not item.is_file() or dst.exists(): raise ValueError('Invalid product')
                 item.rename(dst)
         actual=report['settings']
-        if actual['engine']!='CYCLES' or actual['device']!='CPU' or actual['denoising_gpu'] or actual['oidn']!=(False if pre else h['oidn']):
+        if actual['engine']!='CYCLES' or actual['denoising_gpu'] or actual['oidn']!=(False if pre else h['oidn']):
             raise ValueError('Invalid device, engine or denoising')
+        from .gpu_render import check_device
+        check_device(h,report)
         n=4 if pre else h['frame_count']
         if actual['frames']!=[1,n] or actual['step']!=1 or actual['fps']!=h['fps']: raise ValueError('Invalid timebase')
         if preview:
@@ -88,6 +117,8 @@ def execute(script,cwd,harness,mode='final'):
     except Exception as exc:
         report['error']=str(exc)[-2200:]
     report['seconds']=round(time.monotonic()-started,3)
+    if report.get('gpu_fallback') and not preview:
+        print(report['gpu_fallback'],file=sys.stderr,flush=True)
     (output/'report.json').write_text(json.dumps(report,indent=2))
     return report
 
@@ -99,6 +130,7 @@ def main():
     r=execute(sys.argv[1],Path.cwd(),h,'preview')
     keys=['vc_tools_sha256','script_sha256','seconds','ok','directory','timeout_stage','timeout']
     print('VC_REPORT '+json.dumps({k:r[k] for k in keys if k in r}))
+    if r.get('gpu_fallback'): print(r['gpu_fallback'])
     print('PREVIEW OK' if r['ok'] else 'PREVIEW FAILED',r.get('error',''),r['problems'])
     if r.get('scene'):
         s=r['scene']

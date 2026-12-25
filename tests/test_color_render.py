@@ -3,7 +3,6 @@ import os,sys,time,json,statistics,subprocess,tempfile,resource,shutil
 from pathlib import Path
 from video_coder_harness.blender_exec import execute,content_problems
 from video_coder_harness.video import inspect_images
-from video_coder_harness.execution_policy import isolate
 R=Path(__file__).resolve().parents[1]
 fixture="import bpy\ns=bpy.context.scene\ncube=bpy.data.objects[\"Cube\"]\ncube.data.materials.clear()\nm=bpy.data.materials.new(\"Vermilion\")\nm.use_nodes=True\nm.node_tree.nodes.get(\"Principled BSDF\").inputs[\"Base Color\"].default_value=(.8,.01,.01,1)\ncube.data.materials.append(m)\nfor i,x in [(1,-1.6),(s.frame_end,1.6)]:\n    cube.location.x=x\n    cube.keyframe_insert(data_path=\"location\",frame=i)\ns.camera=bpy.data.objects[\"Camera\"]\n"+"""
 nodes=m.node_tree.nodes

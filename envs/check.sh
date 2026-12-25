@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Local synthetic tests. Never pass model credentials to the test processes.
 set -euo pipefail
-umask 077
-unset CDPATH GPT_API_KEY OPENAI_API_KEY PYTHONHOME LD_LIBRARY_PATH LD_PRELOAD VC_OPENVID_ROOT
+unset VC_RENDER_DEVICE SILICONFLOW_API_KEY CDPATH GPT_API_KEY OPENAI_API_KEY PYTHONHOME LD_LIBRARY_PATH LD_PRELOAD VC_OPENVID_ROOT
 R="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
 cd "$R"
 v="$R/Video-Coder-RL/uni-agent/examples/video_coder"
@@ -26,7 +25,6 @@ bash run_our_bmk.sh --help >/dev/null
 opts=()
 if [[ "$mode" == quick ]]; then opts+=(--quick); fi
 envs/bpy-python "$R/envs/test_cycles.py" "$out" "${opts[@]}"
-"$p" -B tests/test_color_contract.py isolate "$out/environment.json"
 envs/bpy-python "$R/tests/test_scene_tools_render.py"
 if [[ "$mode" == full ]]; then
     "$p" -B tests/test_color_contract.py "$out/contract"

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build an isolated Linux environment from the two Conda locks and the pip lock.
 set -euo pipefail
-umask 077
 unset CDPATH GPT_API_KEY OPENAI_API_KEY GPT_API_BASE PYTHONHOME PYTHONPATH LD_PRELOAD LD_LIBRARY_PATH
 root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
 cd "$root"
@@ -26,7 +25,7 @@ for name in vcColor blender-libs; do
     fi
 done
 p="$root/envs/vcColor/bin/python"
-"$p" -I -B -c 'import sys,ctypes; assert sys.version_info[:2]==(3,11); ctypes.CDLL("libseccomp.so.2")'
+"$p" -I -B -c 'import sys; assert sys.version_info[:2]==(3,11)'
 if ! "$p" -I -B -c 'from importlib.metadata import version; assert version("bpy")=="4.5.14"' 2>/dev/null; then
     "$p" -I -B envs/install_bpy.py
 fi

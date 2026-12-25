@@ -28,7 +28,6 @@ BASE = "https://api.siliconflow.cn/v1"
 
 def bootstrap():
     """Use the repository interpreter and a private runtime, independent of Astra."""
-    os.umask(0o077)
     env = ROOT / "envs/vcColor"
     runtime = ROOT / "envs/runtime"
     python = env / "bin/python"
@@ -39,13 +38,16 @@ def bootstrap():
     if not python.is_file() or python.resolve().parent != env / "bin":
         sys.exit("Missing project Python. See use_readme.md.")
     if not sys.flags.isolated or not sys.flags.dont_write_bytecode or Path(sys.prefix) != env:
-        keep = {k: os.environ[k] for k in ("SILICONFLOW_API_KEY", "VC_OPENVID_ROOT") if k in os.environ}
+        keep = {k: os.environ[k] for k in ("SILICONFLOW_API_KEY", "VC_SF_PROXY", "VC_SF_STDIN", "VC_CUDA_STORE", "VC_RENDER_DEVICE", "CUDA_VISIBLE_DEVICES", "VC_OPENVID_ROOT") if k in os.environ}
         os.execve(python, [str(python), "-IBu", str(Path(__file__).resolve()), *sys.argv[1:]], keep)
     samples = os.environ.get("VC_OPENVID_ROOT") or "openvid_samples"
     if samples == "openvid_samples" and "VC_OPENVID_ROOT" not in os.environ and not (ROOT / samples).exists():
         samples = str(ROOT.parent.parent / "openvid_samples")
     token = os.environ.get("SILICONFLOW_API_KEY", "")
+    proxy = os.environ.get("VC_SF_PROXY") or None
+    device_env = {k: os.environ[k] for k in ("VC_SF_STDIN", "VC_CUDA_STORE", "VC_RENDER_DEVICE", "CUDA_VISIBLE_DEVICES") if k in os.environ}
     os.environ.clear()
+    os.environ.update(device_env)
     os.environ.update(
         PATH=f"{env}/bin:/usr/bin:/bin", LANG="C.UTF-8", LC_ALL="C.UTF-8",
         HOME=str(runtime / "home"), TMPDIR=str(runtime / "tmp"), XDG_CACHE_HOME=str(runtime / "cache"),
@@ -55,11 +57,13 @@ def bootstrap():
         MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT="3", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="8",
     )
     os.chdir(ROOT)
-    return token
+    return token, proxy
 
 
 if __name__ == "__main__":
-    _token = bootstrap()
+    _token, _proxy = bootstrap()
+else:
+    _proxy = None
 
 sys.path[:0] = [str(ROOT), str(CODE)]
 import httpx
@@ -200,7 +204,7 @@ class SiliconFlowModel(VisualResponseModel):
             body.update(tools=[BASH_TOOL], parallel_tool_calls=False)
         try:
             reply = httpx.post(
-                BASE + "/chat/completions", json=body, timeout=600, trust_env=False,
+                BASE + "/chat/completions", json=body, timeout=600, trust_env=False, proxy=_proxy,
                 headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]},
             )
         except httpx.TimeoutException:
@@ -321,6 +325,8 @@ def main():
         parser.error("Supply distinct sample numbers 01–08, or --check.")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         parser.error("Invalid run ID")
+    if not args.check:
+        os.environ["VC_CUDA_CACHE_ID"] = name
     cfg = config()
     if not args.check:
         base = ROOT / "our_bmk" / name
@@ -328,7 +334,13 @@ def main():
             parser.error("Use a fresh run ID")
         for n in args.ids:
             batch.benchmark_record(n)
+        base.mkdir()
+        print(f"SiliconFlow {MODEL}, enable_thinking=false, output: {base}")
+        preflight = g.blender_preflight(cfg["harness"])
+        batch.save(base / "preflight.json", dict(fingerprint=g.fingerprint(cfg), report=preflight))
     key = _token.strip()
+    if not key and os.environ.get("VC_SF_STDIN") == "1" and not sys.stdin.isatty():
+        key = sys.stdin.readline().strip()
     if not key:
         if not sys.stdin.isatty():
             parser.error("Set SILICONFLOW_API_KEY or use an interactive terminal")
@@ -339,15 +351,15 @@ def main():
         os.environ["OPENAI_API_KEY"] = key
         check(cfg)
         return
-    base.mkdir()
-    print(f"SiliconFlow {MODEL}, enable_thinking=false, output: {base}")
-    preflight = g.blender_preflight(cfg["harness"])
-    batch.save(base / "preflight.json", dict(fingerprint=g.fingerprint(cfg), report=preflight))
     os.environ["OPENAI_API_KEY"] = key  # Also used by the harness redactor.
     failed = []
     for n in args.ids:
         print("START", n)
-        status = run_one(base, n, cfg, preflight)
+        clock = batch.start_clock()
+        try:
+            status = run_one(base, n, cfg, preflight)
+        finally:
+            batch.finish_clock(base / n, clock)
         if status == "accepted":
             print("ACCEPTED", n)
         else:

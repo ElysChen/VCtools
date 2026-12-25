@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 R=Path(__file__).resolve().parent
 CODE=R/'Video-Coder-RL/uni-agent/examples/video_coder'
@@ -60,10 +62,14 @@ def publish(d,task,cfg,rc):
                 (td/'final_script.py',final/'main.py')),'Script changed')
     h=cfg['harness']
     s=report['settings']
-    require(s['engine']=='CYCLES' and s['device']=='CPU' and s['oidn']==h['oidn'] and
+    require(s['engine']=='CYCLES' and s['oidn']==h['oidn'] and
          s['denoiser']=='OPENIMAGEDENOISE' and not s['denoising_gpu'] and
          s['spp']==h['final_samples'] and s['bounces']==h['max_bounces'] and s['threads']==h['threads'],
          'Render configuration mismatch')
+    from video_coder_harness.gpu_render import check_device
+    check_device(h,report)
+    if report.get('gpu'):
+        require(res['execution']['gpu']==report['gpu'], 'GPU report mismatch')
     source=final/'output.mp4'
     video.verify(source,*h['resolution'],h['frame_count'],h['fps'])
     require(file_sha256(source)==report['video']['sha256']==res['execution']['video']['sha256'],'Video mismatch')
@@ -73,6 +79,33 @@ def publish(d,task,cfg,rc):
     with tmp.open('xb') as out, source.open('rb') as inp: shutil.copyfileobj(inp,out)
     require(file_sha256(tmp)==file_sha256(source),'Copy mismatch')
     tmp.rename(dest)
+
+def start_clock():
+    return time.monotonic(), datetime.now(timezone.utc).isoformat()
+
+
+def finish_clock(directory, clock):
+    started, utc = clock
+    record = dict(started_utc=utc, finished_utc=datetime.now(timezone.utc).isoformat(),
+                  elapsed_seconds=round(time.monotonic()-started, 3),
+                  published=(directory/'output.mp4').is_file(),
+                  trajectory_saved=any((directory/'run/tasks').glob('*/traj.json')))
+    reports = list((directory/'run/tasks').glob('*/workspace/previews/*/report.json'))
+    reports += list((directory/'run/tasks').glob('*/final_run/report.json'))
+    record["renders"] = []
+    for path in sorted(reports):
+        try:
+            data = read(path)
+        except (ValueError, OSError):
+            continue
+        if data.get("gpu_fallback"):
+            print(path.relative_to(directory), data["gpu_fallback"], flush=True)
+        record["renders"].append(dict(path=str(path.relative_to(directory)),
+                                      device=data.get("settings",{}).get("device"),
+                                      warning=data.get("gpu_fallback")))
+    save(directory/'timing.json', record)
+    print('TIMING', directory.name, json.dumps(record), flush=True)
+
 
 def main():
     ap=argparse.ArgumentParser()
@@ -96,6 +129,7 @@ def main():
     require(base.resolve()==base,'Unexpected output location')
     require(not base.exists(),'Use a fresh run ID')
     base.mkdir(exist_ok=False)
+    os.environ["VC_CUDA_CACHE_ID"] = a.run_id
     cfg=g.load_config(V/'configs/teacher.yaml',[V/'configs/gpt_local.yaml'])
     fp=g.fingerprint(cfg)
     marker=base/'preflight.json'
@@ -103,6 +137,7 @@ def main():
     save(marker,dict(fingerprint=fp,report=report))
     failures=[]
     for n in a.ids:
+        clock=start_clock()
         d=base/n
         d.mkdir()
         print('START',n,flush=True)
@@ -113,7 +148,7 @@ def main():
             cmd=[sys.executable,'-B','-u','-m','video_coder_harness.generate','--tasks',str(tasks),
               '--output',str(d/'run'),'--overlay',str(V/'configs/gpt_local.yaml'),'--workers','1',
               '--benchmark','--batch-preflight',str(marker)]
-            env={k:os.environ[k] for k in ('HOME','TMPDIR','XDG_CACHE_HOME','VC_COLOR_ROOT','VC_OPENVID_ROOT','GPT_API_BASE','VC_MODEL','PATH','PYTHONPATH',
+            env={k:os.environ[k] for k in ('HOME','TMPDIR','XDG_CACHE_HOME','VC_COLOR_ROOT','VC_RENDER_DEVICE','VC_CUDA_CACHE_ID','CUDA_VISIBLE_DEVICES','VC_OPENVID_ROOT','GPT_API_BASE','VC_MODEL','PATH','PYTHONPATH',
               'PYTHONDONTWRITEBYTECODE','PYTHONNOUSERSITE','PYTHONSAFEPATH','LITELLM_LOCAL_MODEL_COST_MAP',
               'MSWEA_SILENT_STARTUP','OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT') if k in os.environ}
             env['OPENAI_API_KEY']=key
@@ -134,6 +169,8 @@ def main():
             with (d/'run.log').open('a') as log: print('Publication failed:',type(e).__name__,str(e).replace(key,'[redacted]')[:300],file=log)
             path=d/'run/tasks'/('openvid_'+n)/'result.json'
             if not path.exists() or read(path)['exit_status'] in g.FATAL_ERRORS: break
+        finally:
+            finish_clock(d,clock)
     if failures:
         print('Failures',failures,'Not started',[n for n in a.ids if not (base/n).exists()])
         sys.exit(1)

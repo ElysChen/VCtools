@@ -13,7 +13,7 @@ def setup(s,h,mode):
     r.fps=h['fps']
     r.fps_base=1.0
     r.engine='CYCLES'
-    c.device='CPU'
+    c.device=h.get('render_device','CPU')
     c.samples=1 if short else h[mode+'_samples']
     c.max_bounces=h['max_bounces']
     c.use_adaptive_sampling=False
@@ -55,13 +55,30 @@ def settings(s):
                 oidn=c.use_denoising,denoiser=c.denoiser,denoising_gpu=c.denoising_use_gpu,
                 frames=[s.frame_start,s.frame_end],step=s.frame_step,threads=r.threads,
                 resolution=[r.resolution_x,r.resolution_y],fps=r.fps/r.fps_base,format=r.image_settings.file_format)
-def render(bpy,s,h,mode,dest,expected):
+def render(bpy,s,h,mode,dest,expected,*,mark=None):
     if bpy.context.scene!=s or not s.camera: raise ValueError('Active scene must have a camera')
     if settings(s)!=expected: raise ValueError('Do not override the harness rendering settings')
     actual=setup(s,h,mode)
-    if actual!=expected or actual['device']!='CPU' or actual['engine']!='CYCLES': raise RuntimeError('invalid profile')
+    if actual!=expected or actual['device']!=(h.get('render_device','CPU')) or actual['engine']!='CYCLES': raise RuntimeError('invalid profile')
     dest=Path(dest)
     start=time.monotonic()
+    def begin(scene, *_):
+        if mark: mark('frame_start', frame=scene.frame_current)
+    def end(scene, *_):
+        if mark: mark('frame_done', frame=scene.frame_current)
+    handlers=bpy.app.handlers
+    handlers.render_pre.append(begin)
+    handlers.render_post.append(end)
+    try:
+        frames=_write_frames(bpy,s,h,mode,dest)
+    finally:
+        handlers.render_pre.remove(begin)
+        handlers.render_post.remove(end)
+    if settings(s)!=actual: raise RuntimeError('renderer settings changed')
+    return dict(settings=actual,preview_frames=frames,render_seconds=round(time.monotonic()-start,3))
+
+
+def _write_frames(bpy,s,h,mode,dest):
     frames=[]
     if mode=='preview':
         count=h['preview_frames']
@@ -75,5 +92,4 @@ def render(bpy,s,h,mode,dest,expected):
         s.frame_set(1)
         s.render.filepath=str(dest/h['output_video'])
         if 'FINISHED' not in bpy.ops.render.render(animation=True): raise RuntimeError('render failed')
-    if settings(s)!=actual: raise RuntimeError('renderer settings changed')
-    return dict(settings=actual,preview_frames=frames,render_seconds=round(time.monotonic()-start,3))
+    return frames

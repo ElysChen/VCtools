@@ -11,6 +11,7 @@ model:
 harness:
   bpy_python: ${VC_COLOR_ROOT}/envs/bpy-python
   preflight_timeout: 120
+  gpu_preflight_timeout: 600  # Cold CUDA startup only.
   preview_timeout: 1200
   final_render_timeout: 7200
   threads: 8

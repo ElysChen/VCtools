@@ -2,10 +2,20 @@
 set -eu
 D="$(/usr/bin/dirname -- "$(/usr/bin/realpath -e -- "$0")")"
 P="$D/vcColor/bin/python"
-umask 077
 for dir in "$D/vcColor" "$D/blender-libs" "$D/runtime/processes"; do
     [[ "$(/usr/bin/realpath -e -- "$dir")" == "$dir" ]] || exit 1
 done
 S="$(/usr/bin/mktemp -d "$D/runtime/processes/bpy-XXXXXXXX")"
 /usr/bin/mkdir "$S"/{tmp,cache,config,scripts,data}
-exec /usr/bin/env -i PATH="$D/vcColor/bin:/usr/bin:/bin" HOME="$S" TMPDIR="$S/tmp" XDG_CACHE_HOME="$S/cache" BLENDER_USER_CONFIG="$S/config" BLENDER_USER_SCRIPTS="$S/scripts" BLENDER_USER_DATAFILES="$S/data" LD_LIBRARY_PATH="$D/blender-libs/lib" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 LITELLM_LOCAL_MODEL_COST_MAP=True "$P" -I -B "$@"
+device_env=()
+if [[ -v VC_CUDA_CACHE_ID && -n "$VC_CUDA_CACHE_ID" ]]; then
+    [[ "$VC_CUDA_CACHE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
+    cache="$D/runtime/cache/cuda-$VC_CUDA_CACHE_ID"
+    /usr/bin/mkdir -p -- "$cache"
+    [[ "$(/usr/bin/realpath -e -- "$cache")" == "$cache" ]] || exit 2
+    device_env+=("CUDA_CACHE_PATH=$cache" "CUDA_CACHE_MAXSIZE=1073741824")
+fi
+if [[ -v CUDA_VISIBLE_DEVICES ]]; then
+    device_env+=("CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES")
+fi
+exec /usr/bin/env -i "${device_env[@]}" PATH="$D/vcColor/bin:/usr/bin:/bin" HOME="$S" TMPDIR="$S/tmp" XDG_CACHE_HOME="$S/cache" BLENDER_USER_CONFIG="$S/config" BLENDER_USER_SCRIPTS="$S/scripts" BLENDER_USER_DATAFILES="$S/data" LD_LIBRARY_PATH="$D/blender-libs/lib:/usr/local/nvidia/lib64:/usr/local/nvidia/lib" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 LITELLM_LOCAL_MODEL_COST_MAP=True "$P" -I -B "$@"

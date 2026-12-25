@@ -133,6 +133,17 @@ def load_config(path: str | Path, overlays: list[str | Path] = ()) -> dict:
     for overlay in overlays:
         cfg = deep_merge(cfg, yaml.safe_load(Path(overlay).read_text()))
     cfg["harness"] = _expand_env(cfg["harness"])
+    device = os.environ.get("VC_RENDER_DEVICE", "CPU").upper()
+    if device not in ("CPU", "GPU"):
+        raise ValueError("VC_RENDER_DEVICE must be CPU or GPU")
+    if device == "GPU":
+        h = cfg["harness"]
+        h.update(render_device=device, threads=6)
+        h["preflight_timeout"] = h.get("gpu_preflight_timeout", h.get("preflight_timeout", 120))
+        if os.environ.get("VC_CUDA_CACHE_ID"):
+            h["cuda_cache_id"] = os.environ["VC_CUDA_CACHE_ID"]
+        if "CUDA_VISIBLE_DEVICES" in os.environ:
+            cfg["harness"]["cuda_visible_devices"] = os.environ["CUDA_VISIBLE_DEVICES"]
     if "bpy_python" in cfg["harness"]:
         bpy = REPO_ROOT / cfg["harness"]["bpy_python"]
         if bpy.resolve(strict=True) != REPO_ROOT / "envs/bpy-python":
@@ -204,6 +215,7 @@ def agent_env_vars(cfg_env: dict, harness: dict) -> dict:
 def template_vars(cfg: dict, layout="") -> dict:
     h = cfg["harness"]
     return {
+        "render_device": h.get("render_device", "CPU"),
         "reference_layout": layout or "No measurements available. Use the attached first frame.",
         "blender_version": h["blender_version"] or "<unset>",
         "blender_available": h["blender_available"],
@@ -626,7 +638,7 @@ def final_execution(script: Path, task_dir: Path, harness: dict) -> dict:
     shutil.copy(script, run_dir / harness["script_name"])
     report = execute(run_dir / harness["script_name"], run_dir, harness)
     (run_dir / "report.json").write_text(json.dumps(report, indent=2))
-    return {k: report.get(k) for k in ("ok","vc_tools_sha256","problems","error","seconds","video","timeout_stage","timeout","settings","script_sha256","render_seconds","build_seconds","init_seconds")}
+    return {k: report.get(k) for k in ("ok","vc_tools_sha256","problems","error","seconds","video","timeout_stage","timeout","settings","gpu","gpu_fallback","script_sha256","render_seconds","build_seconds","init_seconds")}
 
 
 def blender_preflight(harness):
@@ -634,11 +646,17 @@ def blender_preflight(harness):
     with tempfile.TemporaryDirectory() as td:
         rc, out, _ = allowed_command("printf 'shell-ok' | sed 's/ok/ready/'", td, harness, 15)
         if rc or out != 'shell-ready':
-            raise RuntimeError('Isolated shell preflight failed. Check unshare, setpriv, Bash, sed, Landlock and seccomp.')
+            raise RuntimeError('Shell preflight failed. Check Bash and GNU sed.')
         script=Path(td)/"preflight.py"
         script.write_text(PREFLIGHT_SCRIPT)
+        from video_coder_harness import cuda_cache
+        cache = cuda_cache.prepare(harness)
         r=execute(script,td,harness,"preflight")
-        if not r["ok"]: raise RuntimeError(f"preflight failed: {r.get('error')} {r.get('problems')}")
+        cuda_cache.publish(cache, r)
+        if not r["ok"]:
+            details = {k:r.get(k) for k in ("last_stage", "stage_events", "blender_log_tail")}
+            print("PREFLIGHT_DIAGNOSTICS", json.dumps(details), file=sys.stderr, flush=True)
+            raise RuntimeError(f"preflight failed: {r.get('error')} {r.get('problems')}")
         return r
 
 PREFLIGHT_SCRIPT = 'import bpy\ns=bpy.context.scene\ncube=bpy.data.objects["Cube"]\ncube.data.materials.clear()\nm=bpy.data.materials.new("Vermilion")\nm.use_nodes=True\nm.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value=(.8,.01,.01,1)\ncube.data.materials.append(m)\nfor i,x in [(1,-1.6),(s.frame_end,1.6)]:\n    cube.location.x=x\n    cube.keyframe_insert(data_path="location",frame=i)\ns.camera=bpy.data.objects["Camera"]\n'

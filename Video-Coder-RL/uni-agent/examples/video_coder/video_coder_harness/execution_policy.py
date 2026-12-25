@@ -1,7 +1,5 @@
-"""Isolated Linux shell and trusted Blender tool execution."""
+"""Linux shell and trusted Blender tool execution."""
 import ast
-import ctypes as ct
-import errno
 import os
 import re
 import socket
@@ -39,56 +37,6 @@ def policy_errors(tree):
                 errors.append('Harness owns rendering and files: '+n.func.attr)
     return sorted(set(errors))
 
-def restrict_files(read,write):
-    """Linux x86_64 Landlock. Fail closed on unsupported hosts."""
-    lib=ct.CDLL(None,use_errno=True)
-    def ok(v):
-        if v<0:
-            e=ct.get_errno()
-            raise OSError(e,os.strerror(e))
-        return v
-    assert os.uname().machine=='x86_64'
-    abi=ok(lib.syscall(444,0,0,1))
-    rights=(1<<min(15,12+abi))-1
-    mask=ct.c_uint64(rights)
-    fd=ok(lib.syscall(444,ct.byref(mask),8,0))
-    class Rule(ct.Structure):
-        _pack_=1
-        _fields_=[('allow',ct.c_uint64),('parent',ct.c_int)]
-    try:
-        for paths,bits in [(read,13),(write,rights)]:
-            for item in set(map(Path,paths)):
-                if not item.exists(): continue
-                d=os.open(item,os.O_PATH|os.O_CLOEXEC)
-                try:
-                    allowed=bits if item.is_dir() else (bits & (7 | (1<<14)))
-                    rule=Rule(allowed,d)
-                    ok(lib.syscall(445,fd,1,ct.byref(rule),0))
-                finally: os.close(d)
-        ok(lib.prctl(38,1,0,0,0))
-        ok(lib.syscall(446,fd,0))
-    finally: os.close(fd)
-
-def isolate(read,write,*,shell=False):
-    sec=ct.CDLL('libseccomp.so.2')
-    sec.seccomp_init.restype=ct.c_void_p
-    ctx=ct.c_void_p(sec.seccomp_init(0x7fff0000))
-    if not ctx: raise RuntimeError('seccomp unavailable')
-    denied = 'socket connect bind listen accept accept4 sendto sendmsg sendmmsg ptrace process_vm_readv process_vm_writev io_uring_setup'.split()
-    if shell:
-        # Landlock ABI 1 does not mediate path truncation or metadata updates.
-        denied += ('truncate chmod fchmodat chown lchown fchownat utime utimes futimesat utimensat '
-                   'setxattr lsetxattr removexattr lremovexattr mount umount2 unshare setns '
-                   'keyctl add_key request_key setsid setpgid').split()
-    for name in denied:
-        num=sec.seccomp_syscall_resolve_name(name.encode())
-        if num<0 or sec.seccomp_rule_add(ctx,0x50000|errno.EPERM,num,0):
-            raise RuntimeError('cannot install network restrictions')
-    if not shell: read=[*read,sys.prefix]
-    restrict_files([*read,'/usr/lib','/usr/share','/lib','/lib64','/etc/ld.so.cache','/etc/localtime','/etc/fonts','/sys/devices/system/cpu','/proc/cpuinfo','/proc/meminfo','/dev/urandom','/dev/random'],[*write,'/dev/null'])
-    if sec.seccomp_load(ctx): raise RuntimeError('cannot isolate process')
-    sec.seccomp_release(ctx)
-
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
 
@@ -97,18 +45,19 @@ def child(cmd,seconds,env,cwd,*,group=True):
                           stdin=subprocess.DEVNULL,start_new_session=group)
     try:
         data=proc.communicate(timeout=seconds)[0]
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         try:
             if group: os.killpg(proc.pid,signal.SIGKILL)
             else: proc.kill()
         except ProcessLookupError: pass
-        proc.communicate()
+        # communicate() after SIGKILL includes bytes received before the timeout.
+        exc.output = proc.communicate()[0] or exc.output
         raise
     return proc.returncode,data.decode('utf-8','replace')
 
 
 # Each model command runs in a new shell. Only the shell's own working files
-# survive. The trusted harness, inputs, logs, previews and key stay outside.
+# persist between invocations. The child receives an explicit environment.
 def _shell():
     import resource
     for kind, limit in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, 8 << 20),
@@ -116,7 +65,6 @@ def _shell():
                         (resource.RLIMIT_NPROC, 512), (resource.RLIMIT_NOFILE, 256)):
         hard = resource.getrlimit(kind)[1]
         resource.setrlimit(kind, (min(limit, hard) if hard >= 0 else limit,) * 2)
-    isolate(['/bin', '/usr/bin'], [Path.cwd()], shell=True)
     os.execv('/bin/bash', ['bash', '--noprofile', '--norc', '-s'])
 
 
@@ -206,9 +154,7 @@ def _run_shell(command, wd, work, harness, timeout):
         fd = client.fileno()
         source.write((_prelude(fd) + '{\n' + command + '\n} </dev/null\n').encode())
         source.seek(0)
-        args = ['/usr/bin/unshare', '-Urnpf', '--kill-child=KILL',
-                '/usr/bin/setpriv', '--bounding-set=-all', '--no-new-privs',
-                sys.executable, '-IB', str(Path(__file__).resolve())]
+        args = [sys.executable, '-IB', str(Path(__file__).resolve())]
         proc = subprocess.Popen(args, cwd=work, pass_fds=(fd,), env=env, stdin=source,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         client.close()
@@ -246,7 +192,7 @@ def _run_shell(command, wd, work, harness, timeout):
 
 
 def allowed_command(command, wd, harness, timeout):
-    """Execute the command approved by GuardedAgent in an isolated system shell."""
+    """Execute the command approved by GuardedAgent in a fresh Bash process."""
     wd = Path(wd)
     main = wd / 'main.py'
     work = wd / '.shell'

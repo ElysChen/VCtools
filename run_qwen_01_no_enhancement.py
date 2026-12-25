@@ -48,7 +48,6 @@ def config(sf):
 
 
 def main():
-    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-id", help="New output directory name under our_bmk")
     args = parser.parse_args()

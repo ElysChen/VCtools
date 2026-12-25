@@ -1,6 +1,6 @@
 # VCtools v2 使用说明
 
-输入一段文字和一张首帧 PNG，程序让视觉语言模型（VLM）编写 Blender 场景，检查脚本、预览动作并按需修改。脚本提交后，CPU 使用 Cycles 独立渲染 5 秒的 H.264 视频。视频直接来自 3D 场景，流程不调用后续视频生成模型。
+输入一段文字和一张首帧 PNG，程序让视觉语言模型（VLM）编写 Blender 场景，检查脚本、预览动作并按需修改。脚本提交后，使用 Cycles 在 CPU 或 A800 上独立渲染 5 秒的 H.264 视频。视频直接来自 3D 场景，流程不调用后续视频生成模型。
 
 本项目基于 [Video-Coder](https://github.com/CYWang735/Video-Coder) 的推理流程，使用 mini-swe-agent、LiteLLM 和 Blender 的 Python 模块。这里提供推理代码、工具函数、提示词、环境锁文件和合成测试。训练流程、模型权重、凭证、数据集和历史实验产物均未打包。
 
@@ -8,15 +8,15 @@
 
 在仓库根目录用 Bash 执行。安装和自检都不需要 API Key。
 
-- 使用 Linux x86_64、glibc 2.28 或更新版本。内核及当前容器必须允许 Landlock、seccomp 和非特权用户、PID、网络命名空间。需要 Bash、GNU sed、coreutils 及 util-linux 的 unshare 和 setpriv。建议使用支持这些功能的独立非特权环境。程序会执行模型生成的 Python，内置检查有局限，运行账户不宜挂载敏感目录。
-- 确保 `conda` 在 PATH 中，能访问 conda-forge 和 PyPI。安装系统 FFmpeg、FFprobe、libseccomp 和必要的图形运行库。无需桌面版 Blender 或 GPU。
+- 使用 Linux x86_64、glibc 2.28 或更新版本、Bash、GNU sed 和 coreutils。程序会执行模型生成的 Bash 和 Python，请用普通账号运行，避免挂载敏感数据。
+- 确保 `conda` 在 PATH 中，能访问 conda-forge 和 PyPI。安装系统 FFmpeg、FFprobe 和必要的图形运行库。CPU 模式无需桌面版 Blender 或 GPU。
 - 默认使用 8 个 CPU 线程。安装后的环境约 1.6 GiB，下载、解包、缓存和输出还需额外磁盘空间。建议放在不含空格、冒号和符号链接的路径中，移动项目后在新位置重新安装。
 
 以 Debian / Ubuntu 为例，缺少系统依赖时可由管理员安装。
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bash coreutils sed util-linux ffmpeg libseccomp2 libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
+sudo apt-get install -y bash coreutils sed ffmpeg libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
 ```
 
 ```bash
@@ -25,7 +25,7 @@ bash envs/check.sh quick
 bash run_our_bmk.sh --help
 ```
 
-看到 `CHECKS PASSED` 后即可准备输入。`quick` 使用合成数据检查 Python 单测、短视频编解码、Cycles、OIDN 降噪、进程隔离和 26 个场景函数。可选的 `bash envs/check.sh full` 还会做 80 帧渲染、模拟模型交互、提交验收和异常场景检查，CPU 上可能需要数分钟。自检产物位于 `envs/checks/`。
+看到 `CHECKS PASSED` 后即可准备输入。`quick` 使用合成数据检查 Python 单测、短视频编解码、Cycles、OIDN 降噪和 26 个场景函数。可选的 `bash envs/check.sh full` 还会做 80 帧渲染、模拟模型交互、提交验收和异常场景检查，CPU 上可能需要数分钟。自检产物位于 `envs/checks/`。
 
 | 文件 | 用途 |
 |---|---|
@@ -43,7 +43,6 @@ bash run_our_bmk.sh --help
 
 ```bash
 set -euo pipefail
-umask 077
 root="$PWD"
 x="$root/envs/vcVision_cpu"
 z="$root/envs/runtime/vision"
@@ -133,6 +132,24 @@ PY
 - 每个编号在同一批次只能出现一次。启动后先做一次 4 帧合成预检，再依次打印 `START` 和 `ACCEPTED` 或 `FAILED`。认证失败等错误可能提前结束批次。
 - 成功示例的视频位于 `our_bmk/demo_01/01/output.mp4`。已有批次目录不会被复用。
 
+### A800 渲染与 CUDA 缓存
+
+使用 GPU 入口时，给容器分配一张可见的 A800，确保驱动支持 CUDA，且容器内可运行 `nvidia-smi`。GPU 预检限时 600 秒，CPU 预检限时 120 秒。缺少可用的单张 A800 时程序会提示 `GPU_FALLBACK` 并尝试 CPU。预检时若已经进入渲染后超时，程序会终止并打印阶段日志。
+
+下面以硅基流动 Qwen、关闭思考、只跑 01 为例。根据安装位置调整输入和缓存目录。请在可信的、仅本人可读写的持久卷上创建缓存目录。把同一目录挂载给每次任务，可以跨容器复用缓存。
+
+```bash
+export VC_OPENVID_ROOT="$PWD/openvid_samples"
+export VC_CUDA_STORE="$HOME/.cache/vctools-cuda"
+mkdir -p -m 700 "$VC_CUDA_STORE"
+bash run_gpu_qwen.sh demo_gpu_01 01
+```
+
+- 首次使用时会编译内核，预检通过后再在终端隐藏输入密钥。如果服务需要代理，可用 `VC_SF_PROXY` 指定不含凭据的代理地址。运行 ID 后可传多个编号，省略编号会依次执行 01–08。
+- `VC_CUDA_STORE` 需要绝对路径，目录权限为 700，路径不要经过符号链接。不设置时默认保存到项目的 `envs/runtime/cuda-cache/`。如果每次启动都复制项目到临时目录，务必显式指向持久卷。只使用本人可信的缓存。
+- 预检前按 Blender 版本、GPU 计算能力、驱动版本和 PTX 文件摘要匹配快照并校验文件，恢复到本次运行独立的 CUDA 缓存。检查 `our_bmk/<run-id>/preflight.json` 的 `report.cuda_cache`。`source=cold` 表示没有匹配快照，`restored` 表示已恢复文件，实际是否复用还要看首次渲染耗时。`local` 表示本次运行目录已有缓存。缓存不可用时查看 `CUDA_CACHE` 日志。缓存与视频、轨迹及模型服务的提示词缓存相互独立。
+- 个人缓存和已安装环境不随 Git 仓库发布。使用其他机器或新驱动后，首次渲染可能重新编译。
+
 ## 4. 从输入到输出
 
 顶层的 `run_our_bmk.sh` 准备项目私有运行环境，`run_our_bmk.py` 负责串行调度和最终发布。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
@@ -143,14 +160,14 @@ PY
 | 首帧分析 | `reference_vision.py`、`reference_layout.py` | 以图像为唯一输入生成编号图和只读布局。分割、相机、可见尺寸及 Blender 建议坐标可能漏检或出错，不能代表完整事件。 |
 | 提示词增强 | 同一个 VLM，`prompt_enhance.py`、`models.py` | 有布局时，原文、原图、布局和编号图一起发给增强模型。沿用 `configs/prompt_enhance.md` 的七节结构和 400–800 英文词的提示，不强制标题、语言、围栏或词数。只使用已完成响应中的可见正文，不开放工具，不增加编程轮次。 |
 | 编程交互 | VLM、`agent.py`、`turn_budget.py` | 首条输入保留选定描述、布局和原图。模型从空目录写 main.py，不能导入布局文件。提示词要求每轮调用一次 `bash`。若同轮收到多个动作，按顺序分别检查并执行，逐个记录结果。反馈包含剩余轮次和能否提交。 |
-| 工具与预览 | `execution_policy.py`、`static_check.py`、`blender_exec.py` | `check_script main.py` 做静态检查，`run_blender main.py` 在受限进程中构建场景并返回预览图或错误。预览后若修改脚本，需要重新预览。 |
+| 工具与预览 | `execution_policy.py`、`static_check.py`、`blender_exec.py` | `check_script main.py` 做静态检查，`run_blender main.py` 在独立进程中构建场景并返回预览图或错误。预览后若修改脚本，需要重新预览。 |
 | 独立终渲与发布 | `run_bpy.py`、`renderer.py`、`video.py` 和顶层入口 | 核对输入、轨迹、脚本及函数库摘要。重新建场渲染，验证编码、帧数、时序和画面检查结果。仅验收通过后发布成片。 |
 
 `context_policy.py` 只在编程请求副本中保留最近五轮 bash 及结果、当前文件全文和最近一次有图的预览。框架比较脚本摘要，显示匹配或过期。更早的渲染图不重复发送，原始轨迹仍然保留。按 `traj.json` 的 `call_id` 对照 `extensions.previews` 可查预览目录。
 
-命令先经过上游的 `harness_violation()` 越界检查，通过后在独立 Bash 进程中运行。支持 GNU sed、管道、重定向、heredoc 和连续命令。每轮在 `workspace/.shell/` 中处理工作文件，环境变量与当前目录变化不会带入下一轮。框架同步普通 UTF-8 文件 `main.py`（最多 200000 字节），保留 `nl -ba main.py START END` 和编辑后的行数变化提示。Shell 不继承模型密钥，文件和网络访问受进程隔离限制。部分涉及文件元数据的系统调用受限。
+命令先经过上游的 `harness_violation()` 越界检查，通过后在独立 Bash 进程中运行。支持 GNU sed、管道、重定向、heredoc 和连续命令。每轮在 `workspace/.shell/` 中处理工作文件，环境变量与当前目录变化不会带入下一轮。框架同步普通 UTF-8 文件 `main.py`（最多 200000 字节），保留 `nl -ba main.py START END` 和编辑后的行数变化提示。Shell 不继承模型密钥，命令和 Python 静态检查不能保证文件或网络隔离。子进程拥有运行账号的权限。
 
-`check_script` 和 `run_blender` 通过受控入口读取工作目录中的单个 Python 文件快照。每条 bash 调用建议只做一次预览，多次预览时只回传最后一组预览图片。只有通过预览且摘要匹配的 `main.py` 才可用单独一轮 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。预检包含隔离 shell 测试，失败时请检查上述系统依赖和容器权限，程序不会改用未隔离的终端。
+`check_script` 和 `run_blender` 通过受控入口读取工作目录中的单个 Python 文件快照。每条 bash 调用建议只做一次预览，多次预览时只回传最后一组预览图片。只有通过预览且摘要匹配的 `main.py` 才可用单独一轮 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。预检会验证 Bash 和 sed 的基本操作。
 
 场景脚本通过 `import vc_tools as vc` 调用项目内的 26 个函数，涵盖材质、网格、插值、动画和相机投影。函数定义在 [vc_tools](Video-Coder-RL/uni-agent/examples/video_coder/video_coder_harness/vc_tools/__init__.py)，模型看到的接口说明见 [vc_tools.md](Video-Coder-RL/uni-agent/examples/video_coder/configs/vc_tools.md)。这些函数在 Blender 进程内执行。轨迹会保留写入代码的命令和执行反馈，不会把每次 Python 函数调用单列成 API 工具调用。`final_script.py` 依赖本项目的函数库和渲染入口。
 
@@ -159,7 +176,7 @@ PY
 | 编程预算 | 100 轮，交互限时 10,800 秒。剩余 10 轮时优先收尾，剩余 4 轮时优先提交可用版本。 |
 | 预览 | 8 张 416×240 图像，4 samples，限时 1,200 秒。 |
 | 终渲 | 832×480，16 FPS，80 帧，16 samples，限时 7,200 秒。 |
-| 渲染器 | Cycles CPU，8 线程，OIDN CPU 降噪，最大 4 次反弹。 |
+| 渲染器 | 默认 Cycles CPU 8 线程，A800 模式 Cycles CUDA 配 6 个 CPU 线程，OIDN CPU 降噪，最大 4 次反弹。 |
 
 ## 5. 输出与排查
 
@@ -167,6 +184,7 @@ PY
 
 | 位置 | 用途 |
 |---|---|
+| 样例目录的 `timing.json` | 单例开始到发布或失败的总用时、轨迹和各次渲染设备，排除批次预检。 |
 | 样例目录的 `run.log`、`run/summary.json` | 执行日志、请求次数和验收状态。失败时先查看这两份文件。 |
 | 任务目录的 `reference/` | 布局正文 first_frame_layout.py、编号图 first_frame_annotated.png 和 manifest.json。布局只包含数据，坐标以未旋转的 Blender 相机为原点，前向为 −Z。 |
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
@@ -180,6 +198,5 @@ PY
 新运行请用新的 `--run-id`。终渲和发布都会核对 `enhancement.json` 的版本、SHA256、选用的正文及轨迹中的首条输入。记录损坏或缺失会阻止发布。旧运行可继续查看原有 `result.json` 和 `traj.json`，无需回填。
 
 - **依赖下载失败**　确认系统架构、网络和软件源提供锁定版本。遇到未知的 bpy 标签或摘要差异时，先核对包来源。
-- **隔离检查失败**　确认 Linux 内核和容器允许 Landlock、seccomp，且系统已安装 `libseccomp.so.2`。保留隔离检查，使用支持这些功能的运行环境。
 - **服务拒绝历史消息**　检查服务是否兼容 Responses 的推理项、工具调用及图像反馈。自动重试可能使请求次数多于编程轮数。
 - **发布前检查**　运行记录可能含原始输入、图片、服务地址、模型回复和本机路径。请勿公开 `our_bmk/`、数据集、已安装环境或 `envs/runtime/`。仓库提供了 [.gitignore](.gitignore)，提交前仍应审查暂存文件。不要直接打包运行过的工作目录。
