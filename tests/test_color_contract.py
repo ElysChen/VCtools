@@ -40,7 +40,7 @@ def command_checks(w,h):
     run(r"sed -i 's/^import math$/import math\nimport mathutils/' main.py")
     assert p.read_text().count("import mathutils")==2
     out=run("cat > main.py <<'EOF'\n"+fixture+"\nEOF\ncheck_script main.py && echo done")
-    assert 'STATIC CHECK PASSED' in out and out.endswith('done\n')
+    assert 'STATIC CHECK PASSED' in out and 'done\n' in out and 'main.py (- old, + new)' in out, out
     assert run("echo ok > note && cat note")=="ok\n"
     assert run("cat note; rm note")=="ok\n"
     with patch.dict(os.environ,OPENAI_API_KEY='private-canary'):
@@ -105,7 +105,8 @@ def test(d):
         def model_dump(self,**kw): return dict(self)
     submit='echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'
     commands=['env',"cat > main.py <<'EOF'\n"+fixture+'\nEOF','check_script main.py','run_blender main.py',
-              "cat >> main.py <<'EOF'\n# changed\nEOF",submit,'check_script main.py','check_script main.py && run_blender main.py',submit]
+              "cat >> main.py <<'EOF'\n# changed\nEOF",submit,'restore_last_good',submit,
+              'check_script main.py','check_script main.py && run_blender main.py',submit]
     from test_prompt_enhance import enhanced
     from copy import deepcopy
     source="""import bpy
@@ -169,7 +170,7 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     with patch.object(model,'describe',side_effect=lambda messages:enhanced('一只蓝色杯子。')),patch.object(g,'get_model',return_value=model),patch.object(model,'_query',side_effect=query),patch.object(model,'_calculate_cost',return_value={'cost':0.0}):
         r=g.run_task(task,cfg,run,g.CallBudget(15))
         print('end to end',r['status'],r['exit_status'],r['error'],r['n_calls'],r['n_blocked'])
-        assert r['status']=='accepted' and seen==commands and r['n_blocked']==2,str(r)[:1200]
+        assert r['status']=='accepted' and seen==commands and r['n_blocked']==3,str(r)[:1200]
         denied(lambda:g.run_task(task,cfg,run,g.CallBudget(1)),FileExistsError)
         cfg['agent']['wall_time_limit_seconds']=1
         def slow(messages):
@@ -191,6 +192,14 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     assert [json.loads(m['output'][0]['arguments'])['command'] for m in traj['messages']
             if m.get('object')=='response']==commands
     assert all(os.environ['OPENAI_API_KEY'] not in f.read_text() for f in d.rglob('*.json'))
+    feedback=[json.loads(m['output']) for m in traj['messages']
+              if m.get('type')=='function_call_output' and isinstance(m['output'],str)]
+    restored=next(i for i,m in enumerate(feedback) if 'Restored main.py' in m.get('output',''))
+    assert not feedback[restored]['turn_budget']['can_submit']
+    assert 'BLOCKED' in feedback[restored+1]['output']
+    first_workspace=run/'tasks'/task.id/'workspace'
+    assert (first_workspace/'last_good_scene.py').read_bytes()==(first_workspace/'main.py').read_bytes()
+    assert '# changed' not in (first_workspace/'main.py').read_text()
     # Separate scenario exercises the new tools, preserving the original negative cases.
     commands=scene_commands
     seen.clear()
@@ -236,6 +245,7 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
     img.write_bytes(original_image)
     assert g.audit(task,cfg,td,track)==proof
     assert (td/'workspace/main.py').read_bytes()==(td/'final_run/main.py').read_bytes()
+    assert (td/'workspace/last_good_scene.py').read_bytes()==(td/'final_script.py').read_bytes()
     assert 'def vc_' not in (td/'final_script.py').read_text()
     assert 'import vc_tools as vc' in (td/'final_script.py').read_text()
     assert all('scene_tool' not in m.get('extra',{}) for m in track['messages'])

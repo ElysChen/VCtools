@@ -403,7 +403,8 @@ def audit(task,cfg,task_dir,traj,stats=None):
             imgs=[part['image_url'] for part in m['output'] if isinstance(part,dict) and part.get('type')=='input_image']
             p=previews.get(cid)
             expected=[]
-            if p or calls[cid].split()==['run_blender','main.py']:
+            restored = calls[cid] == 'restore_last_good' and m['extra']['returncode'] == 0
+            if restored or p or calls[cid].split()==['run_blender','main.py']:
                 last=None
             if p and 'directory' in p:
                 require(re.fullmatch(r'previews/[a-f0-9]{12}',p['directory']),'Invalid preview location')

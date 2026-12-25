@@ -169,6 +169,10 @@ bash run_gpu_qwen.sh demo_gpu_01 01
 
 `check_script` 和 `run_blender` 通过受控入口读取工作目录中的单个 Python 文件快照。每条 bash 调用建议只做一次预览，多次预览时只回传最后一组预览图片。只有通过预览且摘要匹配的 `main.py` 才可用单独一轮 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交。预检会验证 Bash 和 sed 的基本操作。
 
+编辑已有 `main.py` 时，反馈会附上本次命令前后的行数变化和简短差异，即使随后的检查失败也保留。行号变化后可用 `nl -ba main.py START END` 核对。常见的 `sed -i` 命令没有改变文件时会收到提醒。
+
+当修改有明确目标且仍有时间验证时，优先继续修复。若修复停滞或预算紧张，可在同一任务中通过 bash 单独发送 `restore_last_good`。该命令用最近成功预览的源码覆盖当前 `main.py`，其间的改动会丢失。随后需重新 `run_blender main.py`，成功后另用一轮提交。整个流程至少预留三轮，耗尽轮次不会自动回退。
+
 场景脚本通过 `import vc_tools as vc` 调用项目内的 26 个函数，涵盖材质、网格、插值、动画和相机投影。函数定义在 [vc_tools](Video-Coder-RL/uni-agent/examples/video_coder/video_coder_harness/vc_tools/__init__.py)，模型看到的接口说明见 [vc_tools.md](Video-Coder-RL/uni-agent/examples/video_coder/configs/vc_tools.md)。这些函数在 Blender 进程内执行。轨迹会保留写入代码的命令和执行反馈，不会把每次 Python 函数调用单列成 API 工具调用。`final_script.py` 依赖本项目的函数库和渲染入口。
 
 | 默认设置 | 参数 |
@@ -190,6 +194,7 @@ bash run_gpu_qwen.sh demo_gpu_01 01
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
 | 任务目录的 `traj.json` | 编程回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
+| 任务目录的 `workspace/last_good_scene.py` | 本任务最近一次成功预览的 `main.py`。只保留一份，失败的预览不会覆盖它。 |
 | 任务目录的 `workspace/previews/` | 各次预览的图片和报告。 |
 | 任务目录的 `final_script.py`、`final_run/report.json` | 脚本快照和独立终渲报告。存在脚本快照不代表已发布成片。 |
 

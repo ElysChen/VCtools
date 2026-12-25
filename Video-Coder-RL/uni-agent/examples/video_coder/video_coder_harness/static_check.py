@@ -124,7 +124,7 @@ def check_source(source: str) -> dict:
     if "open" in calls:
         warnings.append("script calls open(); external files are not available")
 
-    stats = {"lines": source.count("\n") + 1, "bytes": len(source.encode()), "n_bpy_ops_calls": sum(c.startswith("bpy.ops.") for c in calls)}
+    stats = {"lines": len(source.encode().splitlines()), "bytes": len(source.encode()), "n_bpy_ops_calls": sum(c.startswith("bpy.ops.") for c in calls)}
     return {"ok": not errors, "errors": errors, "warnings": warnings, "stats": stats}
 
 

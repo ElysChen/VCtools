@@ -20,6 +20,7 @@ An image can be a local file path, a data URL, or a dict {"path"|"url"|"data_url
 """
 
 import base64
+import json
 import mimetypes
 import re
 from pathlib import Path
@@ -66,6 +67,11 @@ class ReferenceImagesMixin:
     """Attach reference images to the first user message (the task message)."""
 
     _text_part_type = "text"
+
+    def format_observation_messages(self, message, outputs, template_vars=None):
+        # Tool messages are JSON, not HTML. Preserve apostrophes and literal backslashes.
+        variables = {**(template_vars or {}), "json_text": json.dumps}
+        return super().format_observation_messages(message, outputs, variables)
 
     def set_reference_images(self, images=None) -> None:
         self._reference_images = normalize_reference_images(images)

@@ -18,7 +18,7 @@ import os,time,json,subprocess,hashlib
 from pathlib import Path
 from minisweagent import __version__
 from minisweagent.exceptions import Submitted
-from video_coder_harness.execution_policy import digest,allowed_command
+from video_coder_harness.execution_policy import SceneCheckpoint,digest,allowed_command
 from video_coder_harness.artifact_versions import versions,library_digest
 from video_coder_harness.turn_budget import state_for,correction
 LIB_VERSION=library_digest()
@@ -175,6 +175,7 @@ class GuardedAgent(DefaultAgent):
         super().__init__(*args, config_class=config_class, **kwargs)
         self.n_blocked = 0
         self.preview_hash=None
+        self.checkpoint=SceneCheckpoint(self.config.workdir)
         self.artifacts=versions()
         self.preview_library=None
         state_for(self.config.model_dump(),0,False)
@@ -264,7 +265,15 @@ class GuardedAgent(DefaultAgent):
             preview=cmd.split()==['run_blender','main.py']
             if preview:
                 self.preview_hash=self.preview_library=None
-            rc,out,detail=allowed_command(cmd,wd,json.loads(self.env.config.env['VCSFT_HARNESS']),self.env.config.timeout)
+            if cmd.strip() == 'restore_last_good':
+                if not single:
+                    raise ValueError('Restore as a separate action.')
+                self.checkpoint.restore()
+                self.preview_hash=self.preview_library=None
+                rc,out,detail=0,'Restored main.py. Run run_blender main.py again before submitting.',{}
+            else:
+                rc,out,detail=allowed_command(cmd,wd,json.loads(self.env.config.env['VCSFT_HARNESS']),
+                                              self.env.config.timeout,checkpoint=self.checkpoint)
             meta.update(detail)
             if 'directory' in detail:
                 self.preview_hash=detail.get('script_sha256') if rc==0 and detail.get('ok') and detail.get('script')=='main.py' else None

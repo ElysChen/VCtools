@@ -90,3 +90,81 @@ class TestBudget(Offline):
                     (len(out["output_head"]), len(out["output_tail"]), out["elided_chars"]),
                     (5000, 5000, n - 10000),
                 )
+
+    def test_code_quotes_round_trip(self):
+        model = g.get_model(config=self.cfg["model"].copy())
+        msg = dict(extra={"actions": [dict(tool_call_id="c")]})
+        # A quote, a literal escape, double quotes and a trailing backslash.
+        source = r"""cam = new('Cam')  # "\u0027" """ + "\\\n"
+        for raw in (source, source + "x" * 10000 + source):
+            out = model.format_observation_messages(
+                msg, [dict(output=raw, returncode=0, exception_info="")],
+                {"turn_budget": turn_state(5, 2, False)}
+            )[0]["output"]
+            self.assertIn("new('Cam')", out)
+            data = json.loads(out)
+            if len(raw) < 10000:
+                self.assertEqual(data["output"], raw)
+            else:
+                self.assertEqual(data["output_head"], raw[:5000])
+                self.assertEqual(data["output_tail"], raw[-5000:])
+
+    def test_edit_on_failure_and_no_match(self):
+        commands = [
+            "printf 'first\\nsecond\\nthird\\n' > main.py",
+            "sed -i '1c\\\nnew' main.py\nsed -i '3cend' main.py\nfalse",
+            "sed -i 's/absent/present/' main.py",
+            "echo fourth >> main.py",
+            "restore_last_good",
+        ]
+        self.cfg["agent"]["step_limit"] = len(commands)
+        _, _, traj = self.run_fake([enhanced()] + [action(c,i) for i,c in enumerate(commands,1)])
+        feedback = [json.loads(m["output"]) for m in traj["messages"] if m.get("type")=="function_call_output"]
+        change = feedback[1]
+        self.assertEqual(change["returncode"], 1)
+        for part in ("Line offset: +0", "-1: first", "+1: new", "-3: third", "+3: end"):
+            self.assertIn(part, change["output"])
+        self.assertNotIn("second", change["output"])
+        self.assertIn("not changed", feedback[2]["output"])
+        self.assertIn("Line offset: +1", feedback[3]["output"])
+        self.assertIn("nl -ba", feedback[3]["output"])
+        self.assertIn("No successful", feedback[4]["output"])
+        self.assertEqual((self.d/"run/tasks/synthetic/workspace/main.py").read_text(),
+                         "new\nsecond\nend\nfourth\n")
+
+    def test_checkpoint_uses_rendered_bytes(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        from hashlib import sha256
+        from video_coder_harness import execution_policy as ep
+
+        snapshot = ep.SceneCheckpoint(self.d)
+        main = self.d/"main.py"
+        main.write_text("original\n")
+
+        def preview(cmd, seconds, env, cwd):
+            body = (Path(cwd)/cmd[1]).read_bytes()
+            directory = 'previews/' + sha256(body).hexdigest()[:12]
+            (Path(cwd)/directory).mkdir(parents=True)
+            ok = b'broken' not in body
+            report = dict(ok=ok, directory=directory, script_sha256=sha256(body).hexdigest())
+            return int(not ok), 'VC_REPORT ' + json.dumps(report) + '\npreview'
+
+        with patch.object(ep, 'child', side_effect=preview):
+            for cmd in ("run_blender main.py\necho broken > main.py",
+                        "run_blender main.py", "echo other > test.py\nrun_blender test.py"):
+                ep.allowed_command(cmd,self.d,{},15,checkpoint=snapshot)
+        self.assertEqual(main.read_text(),"broken\n")
+        self.assertEqual(snapshot.path.read_text(),"original\n")
+        snapshot.restore()
+        self.assertEqual(main.read_text(),"original\n")
+        snapshot.path.write_text("changed\n")
+        with self.assertRaises(ValueError):
+            snapshot.restore()
+        self.assertEqual(main.read_text(),"original\n")
+
+    def test_line_counts(self):
+        from video_coder_harness.static_check import check_source
+        for source, count in (("",0), ("a=1",1), ("a=1\n",1), ("a=1\n\n",2),
+                              ("a=1\r\nb=2\r\n",2), ("# \u2028\n",1)):
+            self.assertEqual(check_source(source)["stats"]["lines"], count)

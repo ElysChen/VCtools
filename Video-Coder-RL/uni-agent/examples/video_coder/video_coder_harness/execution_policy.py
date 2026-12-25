@@ -1,5 +1,6 @@
 """Linux shell and trusted Blender tool execution."""
 import ast
+import difflib
 import os
 import re
 import socket
@@ -109,7 +110,78 @@ def _read_script(path):
     return body
 
 
-def _tool(request, work, wd, harness, seconds):
+class SceneCheckpoint:
+    """One verified preview per task, outside the model's shell working directory."""
+
+    def __init__(self, workspace):
+        self.path = Path(workspace) / 'last_good_scene.py'
+        self.sha256 = None
+
+    def save(self, body, report):
+        if hashlib.sha256(body).hexdigest() != report['script_sha256']:
+            raise ValueError('Preview source digest mismatch')
+        self._replace(self.path, body)
+        self.sha256 = report['script_sha256']
+
+    def restore(self):
+        if self.sha256 is None:
+            raise ValueError('No successful main.py preview to restore.')
+        body = _read_script(self.path)
+        if hashlib.sha256(body).hexdigest() != self.sha256:
+            raise ValueError('Recovery copy changed. Current main.py was left untouched.')
+        self._replace(self.path.with_name('main.py'), body)
+
+    @staticmethod
+    def _replace(path, body):
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / path.name
+            staged.write_bytes(body)
+            staged.replace(path)
+
+
+def _edit_feedback(original, updated):
+    """Summarize the net change across the entire shell invocation."""
+    old = original.splitlines(keepends=True)
+    new = updated.splitlines(keepends=True)
+    delta = len(new) - len(old)
+    lines = [f'Line offset: {delta:+d}', f'Current file length: {len(new)}']
+    if delta:
+        lines.append('Line numbers may have shifted. Use nl -ba main.py START END to recheck.')
+    # Skip shared edges before diffing. Avoid quadratic work on large rewrites.
+    start = 0
+    while start < min(len(old), len(new)) and old[start] == new[start]:
+        start += 1
+    a, b = len(old), len(new)
+    while a > start and b > start and old[a-1] == new[b-1]:
+        a -= 1
+        b -= 1
+    if max(a, b) - start > 2000:
+        lines.append(f'Large rewrite: showing excerpts starting at line {start+1}.')
+        changes = [('replace', 0, a-start, 0, b-start)]
+    else:
+        changes = difflib.SequenceMatcher(None, old[start:a], new[start:b], autojunk=False).get_opcodes()
+    lines.append('main.py (- old, + new):')
+    remaining = 12
+    for kind, i, j, k, l in changes:
+        if kind == 'equal':
+            continue
+        if remaining < 2:
+            lines.append('... additional changes omitted')
+            break
+        for sign, rows, left, right in (('-', old, i, j), ('+', new, k, l)):
+            count = min(4, right - left, remaining - int(sign == '-' and l > k))
+            for index in range(start + left, start + left + count):
+                text = rows[index].rstrip(b'\r\n').decode('utf-8')
+                if len(text) > 140:
+                    text = text[:100] + ' ... ' + text[-35:]
+                lines.append(f'{sign}{index+1}: {text}')
+            if right - left > count:
+                lines.append(f'{sign} ... {right-left-count} more lines')
+            remaining -= count
+    return '\n'.join(lines).replace('<MSWEA_MULTIMODAL_CONTENT>', '[escaped tag]')
+
+
+def _tool(request, work, wd, harness, seconds, checkpoint):
     """Only run the fixed project tools, on a private snapshot of the script."""
     tool, _, name = request.partition('\t')
     name = name.removeprefix('./') or 'main.py'
@@ -135,10 +207,13 @@ def _tool(request, work, wd, harness, seconds):
         destination.parent.mkdir(exist_ok=True)
         (Path(tmp) / rel).rename(destination)
         detail['script'] = name
+        if checkpoint is not None and name == 'main.py' and rc == 0 and detail.get('ok'):
+            # Use the bytes actually rendered, even if the same shell edits main.py later.
+            checkpoint.save(body, detail)
         return rc, out, detail
 
 
-def _run_shell(command, wd, work, harness, timeout):
+def _run_shell(command, wd, work, harness, timeout, checkpoint):
     deadline = time.monotonic() + timeout
     def remaining():
         left = deadline - time.monotonic()
@@ -168,7 +243,7 @@ def _run_shell(command, wd, work, harness, timeout):
                         break
                     if not line.endswith(b'\n'):
                         raise ValueError('Invalid tool request')
-                    rc, out, report = _tool(line[:-1].decode(), work, wd, harness, remaining())
+                    rc, out, report = _tool(line[:-1].decode(), work, wd, harness, remaining(), checkpoint)
                     if report:
                         detail = report
                         out, marker, data = out.partition('rendered frames (preview):')
@@ -191,7 +266,7 @@ def _run_shell(command, wd, work, harness, timeout):
         return rc, text + images, detail
 
 
-def allowed_command(command, wd, harness, timeout):
+def allowed_command(command, wd, harness, timeout, *, checkpoint=None):
     """Execute the command approved by GuardedAgent in a fresh Bash process."""
     wd = Path(wd)
     main = wd / 'main.py'
@@ -206,22 +281,26 @@ def allowed_command(command, wd, harness, timeout):
     original = _read_script(main) if main.exists() else None
     if original is not None:
         script.write_bytes(original)
-    result = _run_shell(command, wd, work, harness, timeout)
+    rc, out, detail = _run_shell(command, wd, work, harness, timeout, checkpoint)
     if script.is_symlink():
         raise ValueError('Invalid main.py')
     if script.exists():
         updated = _read_script(script)
         if updated != original:
             main.write_bytes(updated)
-        # Keep v2 editing feedback outside the shell, never in a pipeline.
-        if original is not None and result[0] == 0 and re.match(r'^\s*sed\s+-i\b', command):
-            lines = len(updated.splitlines())
-            delta = lines - len(original.splitlines())
-            report = f'Line offset: {delta:+d}\nCurrent file length: {lines}'
-            result = (0, result[1] + '\n' + report, result[2])
     else:
+        updated = None
         main.unlink(missing_ok=True)
-    return result
+    # Preserve the exit status, including failed checks after a successful edit.
+    if original is not None and updated != original:
+        if updated is None:
+            out += '\nWARNING: main.py was removed.'
+        else:
+            out += '\n' + _edit_feedback(original, updated)
+    elif original is not None and re.search(
+            r'(?:^|[;&|])\s*sed\s+-i\b[^\n;&|]*\bmain\.py\b', command, re.M):
+        out += '\nWARNING: main.py was not changed. Check the target text or line numbers.'
+    return rc, out, detail
 
 
 if __name__ == '__main__':
