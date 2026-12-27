@@ -27,6 +27,7 @@ from pathlib import Path
 
 from minisweagent.models.litellm_model import LitellmModel
 from minisweagent.models.litellm_response_model import LitellmResponseModel
+from minisweagent.models.utils.actions_toolcall_response import BASH_TOOL_RESPONSE_API
 from minisweagent.models.utils.openai_multimodal import DEFAULT_MULTIMODAL_REGEX
 
 _TAG = re.compile(DEFAULT_MULTIMODAL_REGEX)
@@ -129,6 +130,18 @@ def _caption(k: int, caption: str) -> str:
 
 class VisualResponseModel(ReferenceImagesMixin, LitellmResponseModel):
     _text_part_type = "input_text"
+    turn_log = None
+
+    def _query(self, messages, **kwargs):
+        # mini-swe-agent has already flattened the selected history at this point.
+        if self.turn_log is not None:
+            opts = self.config.model_kwargs | kwargs
+            allowed = ("parallel_tool_calls", "tool_choice", "reasoning_effort",
+                       "temperature", "top_p", "max_output_tokens")
+            self.turn_log.request(dict(model=self.config.model_name, input=messages,
+                                       tools=[BASH_TOOL_RESPONSE_API],
+                                       **{k: opts[k] for k in allowed if k in opts}))
+        return super()._query(messages, **kwargs)
 
     def describe(self, messages):
         """One tool-free request using the same effective provider and model."""

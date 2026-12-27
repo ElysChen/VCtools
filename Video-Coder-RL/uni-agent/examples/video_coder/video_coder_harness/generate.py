@@ -4,6 +4,7 @@ Layout of an output directory:
     manifest.json                 config/tasks hashes; a directory is bound to one config
     tasks/<task_id>/workspace/    the agent's cwd (main.py ends up here)
     tasks/<task_id>/traj.json     full mini-swe-agent trajectory (saved after every step)
+    tasks/<task_id>/run01/<turn>/ input, output and images for each command model turn
     tasks/<task_id>/enhancement.json   visible candidate and selected prompt
     tasks/<task_id>/result.json   status, static check, call counts
     summary.json
@@ -39,6 +40,7 @@ from minisweagent.environments import get_environment
 from minisweagent.models import get_model
 
 from video_coder_harness.agent import GuardedAgent, clean
+from video_coder_harness.turn_log import TurnLog, TurnLogError
 from video_coder_harness import reference_layout, context_policy
 from video_coder_harness.tasks import input_hash
 from video_coder_harness.blender_exec import execute
@@ -85,8 +87,11 @@ class BudgetedModel:
     retry loop stops at once instead of backing off and retrying a refused request.
     """
 
-    def __init__(self, model, budget: CallBudget):
+    def __init__(self, model, budget: CallBudget, *, turn_log=None):
         self._model = model
+        self.turn_log = turn_log
+        if turn_log is not None:
+            model.turn_log = turn_log
         self.context = None
         self._budget = budget
         self.requests = 0
@@ -95,11 +100,15 @@ class BudgetedModel:
         if self._wraps_inner:
             def counted_query(*args, **kwargs):
                 self._charge()
-                return inner(*args, **kwargs)
+                response = inner(*args, **kwargs)
+                if self.turn_log is not None:
+                    # Keep the visible answer even when action parsing raises FormatError.
+                    self.turn_log.response = response
+                return response
 
             model._query = counted_query
             if isinstance(getattr(model, "abort_exceptions", None), list):
-                model.abort_exceptions = [*model.abort_exceptions, BudgetExhausted]
+                model.abort_exceptions = [*model.abort_exceptions, BudgetExhausted, TurnLogError]
 
     def description_request(self, messages, stats):
         self._budget.take()
@@ -122,7 +131,15 @@ class BudgetedModel:
             messages = context_policy.build_context(messages, *self.context)
         if not self._wraps_inner:  # models without an HTTP layer (deterministic test models)
             self._charge()
-        return self._model.query(messages, **kwargs)
+        try:
+            result = self._model.query(messages, **kwargs)
+        except Exception as exc:
+            if self.turn_log is not None:
+                self.turn_log.finish(type(exc).__name__)
+            raise
+        if self.turn_log is not None:
+            self.turn_log.finish()
+        return result
 
     def __getattr__(self, name):
         return getattr(self._model, name)
@@ -464,7 +481,8 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
     env_cfg["cwd"] = str(workspace)
     env_cfg["env"] = agent_env_vars(env_cfg.get("env", {}), cfg["harness"])
     env = get_environment(env_cfg, default_type="local")
-    model = BudgetedModel(get_model(config=dict(cfg["model"])), budget)
+    model = BudgetedModel(get_model(config=dict(cfg["model"])), budget,
+                          turn_log=TurnLog(task_dir / f"run{attempt:02d}"))
     stats=enhancement.stats(cfg['model']['model_name'])
     started = time.monotonic()
     if progress is not None:
