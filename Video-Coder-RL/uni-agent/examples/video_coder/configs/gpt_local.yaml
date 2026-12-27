@@ -23,5 +23,5 @@ harness:
 environment:
   timeout: 1500
 agent:
-  step_limit: 100
+  step_limit: 40
   wall_time_limit_seconds: 10800

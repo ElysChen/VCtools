@@ -20,22 +20,22 @@ class TestBudget(Offline):
         self.assertEqual(outputs[2]["turn_budget"]["remaining_including_next"],1)
 
     def test_all_turns(self):
-        self.cfg["agent"]["step_limit"] = 100
+        self.cfg["agent"]["step_limit"] = 40
 
         def cmd(i):
             return (
                 "cat > main.py <<'EOF'\n" + "x=0\n" * (1 + i % 2 * 10) + "EOF" if i % 2 else "wc -l main.py"
             )
 
-        r, calls, t = self.run_fake([enhanced()] + [action(cmd(i), i) for i in range(1, 101)])
-        self.assertEqual((r["n_calls"], len(calls), r["exit_status"]), (100, 101, "LimitsExceeded"))
-        self.assertIn("Turn 1/100.", calls[1].kwargs["input"][1]["content"][0]["text"])
-        for i in range(2, 101):
+        r, calls, t = self.run_fake([enhanced()] + [action(cmd(i), i) for i in range(1, 41)])
+        self.assertEqual((r["n_calls"], len(calls), r["exit_status"]), (40, 41, "LimitsExceeded"))
+        self.assertIn("Turn 1/40.", calls[1].kwargs["input"][1]["content"][0]["text"])
+        for i in range(2, 41):
             out = calls[i].kwargs["input"][-1]["output"]
-            self.assertEqual(json.loads(out)["turn_budget"], turn_state(100, i - 1, False))
+            self.assertEqual(json.loads(out)["turn_budget"], turn_state(40, i - 1, False))
         self.assertIsNone(json.loads(t["messages"][-2]["output"])["turn_budget"]["next_turn"])
-        self.assertEqual(turn_state(100, 90, False)["priority"], "finish")
-        self.assertEqual(turn_state(100, 96, True)["priority"], "submit")
+        self.assertEqual(turn_state(40, 30, False)["priority"], "finish")
+        self.assertEqual(turn_state(40, 36, True)["priority"], "submit")
         self.assertIsNone(turn_state(0, 1, True)["remaining_including_next"])
 
     def test_format_and_retry(self):

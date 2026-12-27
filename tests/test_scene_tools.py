@@ -143,7 +143,7 @@ class Tests(unittest.TestCase):
             self.assertNotEqual(library_digest(),old)
             (lib/'bad.py').symlink_to(q)
             with self.assertRaises(ValueError):library_digest()
-        self.assertEqual(self.cfg['agent']['step_limit'],100)
+        self.assertEqual(self.cfg['agent']['step_limit'],40)
         self.assertEqual(self.cfg['agent']['wall_time_limit_seconds'],10800)
 
     def make_agent(self):
@@ -158,11 +158,11 @@ class Tests(unittest.TestCase):
 
     def test_limits(self):
         agent=self.make_agent()
-        for i in range(100):
+        for i in range(40):
             agent.query()
-            if i==60:self.assertEqual(agent.n_calls,61)
+            if i==30:self.assertEqual(agent.n_calls,31)
         with self.assertRaises(LimitsExceeded):agent.query()
-        self.assertEqual(agent.model.requests,100)
+        self.assertEqual(agent.model.requests,40)
 
     def test_repeats(self):
         agent=self.make_agent()

@@ -178,7 +178,8 @@ class GuardedAgent(DefaultAgent):
         self.checkpoint=SceneCheckpoint(self.config.workdir)
         self.artifacts=versions()
         self.preview_library=None
-        state_for(self.config.model_dump(),0,False)
+        self._input_budget = state_for(self.config.model_dump(), 0, False)
+        self._input_contexts = {}
         self.previews=[]
         self.max_repeats = 0
         self._last: tuple[str, str] | None = None
@@ -191,7 +192,13 @@ class GuardedAgent(DefaultAgent):
                 and library_digest()==self.preview_library)
 
     def next_budget(self):
-        return state_for(self.config.model_dump(), self.n_calls, self.can_submit())
+        self._input_budget = state_for(self.config.model_dump(), self.n_calls, self.can_submit())
+        return self._input_budget
+
+    def record_input(self, **snapshot):
+        self._input_contexts[len(self.messages)] = {
+            **snapshot, "turn_budget": dict(self._input_budget)
+        }
 
     def add_messages(self,*args):
         msgs=[]
@@ -221,7 +228,7 @@ class GuardedAgent(DefaultAgent):
 
     def serialize(self,*args):
         messages=[]
-        for original in self.messages:
+        for i, original in enumerate(self.messages):
             m={k:v for k,v in original.items() if k in {'type','role','content','object','output','model','usage','call_id','status'}}
             if m.get('object')=='response':
                 m['output']=[p for p in m.get('output',[]) if p.get('type') in ('function_call','message')]
@@ -233,6 +240,11 @@ class GuardedAgent(DefaultAgent):
                 m['extra']['invalid_calls']=[v for v in extra['response'].get('output',[]) if v.get('type')=='function_call']
             if m.get('role')=='exit' and extra.get('exit_status')!='Submitted':
                 m['content']=extra.get('exit_status','error')
+            context = self._input_contexts.get(i)
+            if context is not None and (
+                m.get("object") == "response" or extra.get("interrupt_type") == "FormatError"
+            ):
+                m["extra"]["input_context"] = context
             messages.append(m)
         info=dict(mini_version=__version__,exit_status=messages[-1]['extra'].get('exit_status') if messages else None,
                   model_stats={'api_calls':self.n_calls})

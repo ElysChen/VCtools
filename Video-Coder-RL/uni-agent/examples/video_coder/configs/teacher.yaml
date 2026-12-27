@@ -55,6 +55,7 @@ model:
     Every response must call the 'bash' tool exactly once with {"command": "..."}.
     To finish, run `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` on its own.
     {%- endif %}
+    In your next response, give at least one brief, visible sentence explaining the action before exactly one bash tool call. Keep the explanation outside the command. Use only a single command or a short chain serving one purpose.
 
 environment:
   environment_class: local
@@ -107,11 +108,15 @@ agent:
     {{ vc_tools_documentation }}
 
     ## Commands
-    Call bash once per response. Use ordinary Linux shell syntax, including pipelines, redirection, heredocs and chained commands. Files persist across turns. Shell variables and directory changes do not.
-    - Work only in the current directory. Do not inspect the harness, environment or installed tools. Use only check_script and run_blender to check and execute scene scripts. The final scene must be self-contained in main.py apart from the permitted imports.
+    - Make exactly one bash tool call per response. Use one command or a short chain of closely related commands serving one purpose. Pipelines, redirection and heredocs are allowed. Split the work across turns whenever you need to inspect an intermediate result before deciding what to do next.
+    - Before every tool call, write at least one complete sentence in visible assistant text in the same response. Briefly explain what the latest result shows and why the next action is needed. On the first turn, cite a concrete detail from the task or reference image and explain your first action. This applies to checks, previews, restores and submission too. Put the explanation before the call, outside the command and its arguments. Do not respond with only a tool call or only text.
+    - Work only in the current task directory and use relative paths. Never use cd. Files persist across turns. Each call starts a fresh shell, so shell variables do not persist.
+    - Never print or reveal absolute paths on the machine, environment variables, or the contents of PATH, in your text or through commands. Avoid commands that could expose them. Do not inspect the harness, environment or installed tools.
+    - Use only check_script and run_blender to check and execute scene scripts. The final scene must be self-contained in main.py apart from the permitted imports.
+    - For small errors, prefer a targeted edit to the affected lines of main.py. Check the diff and verify the fix. Rewrite the whole file only when a local change would be unreliable or a larger restructuring is necessary.
     - Write with cat > main.py <<'EOF', the Python source on the following lines and EOF alone on a line. Append with cat >> main.py <<'EOF'. Keep main.py below 200000 UTF-8 bytes. Prefer the documented vc_tools functions when applicable. You may put check_script main.py on a new line after EOF.
     - Inspect with cat main.py, wc -l main.py or nl -ba main.py | sed -n '10,45p'. The shortcut nl -ba main.py START END also prints a numbered range. Long output is truncated.
-    - Edit with GNU sed, for example sed -i '3a import mathutils' main.py or sed -i 's/^radius = 2$/radius = 3/' main.py. Read the short diff after edits. A zero line offset can still mean the wrong line changed. Recheck shifted line numbers with nl -ba before relying on them. For multiline changes use standard shell quoting and sed escapes or rewrite with a heredoc.
+    - Edit with GNU sed, for example sed -i '3a import mathutils' main.py or sed -i 's/^radius = 2$/radius = 3/' main.py. Read the short diff after edits. A zero line offset can still mean the wrong line changed. Recheck shifted line numbers with nl -ba before relying on them. For multiline changes, use standard shell quoting and sed escapes for a local edit when practical. Use a full heredoc rewrite only when necessary.
     - check_script main.py inspects syntax, allowed imports and required scene structure. Fix all errors.
     - run_blender main.py runs the current script from scratch with {{ render_device }} Cycles. You receive a report and {{ preview_frames }} evenly spaced colored preview images including frame 1 and the last frame. These are your own renders. The final video will be rendered at higher resolution and sampling after submission.
     - Each successful preview of main.py replaces the one saved recovery copy. The standalone bash command restore_last_good replaces main.py and discards all edits since that preview. Run run_blender main.py again after restoring, then submit separately.
@@ -169,4 +174,4 @@ agent:
        With one turn left, submit only if the current script has a valid preview.
        Never claim that an unverified script was rendered.
 
-    7. Finish with echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT on its own.
+    7. After your visible explanation, submit with echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT as the only command in its own bash call. Never chain or pipe the submission command. Read the final preview result before submitting in a separate response.

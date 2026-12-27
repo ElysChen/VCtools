@@ -488,7 +488,7 @@ def run_task(task: Task, cfg: dict, run_dir: Path, budget: CallBudget, *, progre
                              workdir=str(workspace.resolve()), output_path=traj_path)
         if progress is not None:
             progress.update(agent=agent)
-        model.context = (workspace, agent.previews)
+        model.context = (workspace, agent.previews, agent.record_input)
         info = agent.run(task=effective, reference_images=task.images, **template_vars(cfg, layout))
         exit_status = info.get("exit_status", "")
     except Exception as e:
