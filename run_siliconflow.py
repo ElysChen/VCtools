@@ -202,6 +202,8 @@ class SiliconFlowModel(VisualResponseModel):
                     enable_thinking=False, max_tokens=limit)
         if tools:
             body.update(tools=[BASH_TOOL], parallel_tool_calls=False)
+            if self.turn_log is not None:
+                self.turn_log.request(body)
         try:
             reply = httpx.post(
                 BASE + "/chat/completions", json=body, timeout=600, trust_env=False, proxy=_proxy,

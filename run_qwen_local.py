@@ -86,6 +86,8 @@ class LocalQwenModel(VisualResponseModel):
         body = dict(model=MODEL, messages=messages, stream=False, max_tokens=limit, **SAMPLING)
         if tools:
             body.update(tools=[BASH_TOOL], parallel_tool_calls=False)
+            if self.turn_log is not None:
+                self.turn_log.request(body)
         try:
             reply = httpx.post(BASE + "/chat/completions", json=body,
                                timeout=600, trust_env=False, follow_redirects=False)

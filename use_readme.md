@@ -194,9 +194,37 @@ bash run_gpu_qwen.sh demo_gpu_01 01
 | 任务目录的 `enhancement.json` | 编程前保存的原文、可见候选文本和实际采用的描述。候选缺失时为 null，截断时可保留可见片段。仅保留提取来源、响应类型和状态等必要信息，不保存原始响应或推理过程。 |
 | 任务目录的 `result.json` | 退出原因、整例时间和增强阶段单独统计的用量。 |
 | 任务目录的 `traj.json` | 编程回复、工具调用、反馈和预览信息。增强请求不作为编程轮次保存，实际采用的描述在首条用户消息中。 |
+| 任务目录的 `run01/<轮次>/` | 每轮生成命令时的实际上下文、可见回复、工具调用和输入图片。默认开启。 |
 | 任务目录的 `workspace/last_good_scene.py` | 本任务最近一次成功预览的 `main.py`。只保留一份，失败的预览不会覆盖它。 |
 | 任务目录的 `workspace/previews/` | 各次预览的图片和报告。 |
 | 任务目录的 `final_script.py`、`final_run/report.json` | 脚本快照和独立终渲报告。存在脚本快照不代表已发布成片。 |
+
+### 逐轮编程日志
+
+每个任务当前执行一次 rollout，目录名为 `run01`。例如样例 01 的第 2 轮位于
+`our_bmk/<run-id>/01/run/tasks/openvid_01/run01/02/`。增强请求和预检不占用轮号。
+
+```text
+run01/
+  01/
+    input/request.json
+    input/images.json
+    output/response.json
+    image/01.png
+  02/
+    input/request.json
+    input/images.json
+    output/response.json
+    image/01.png
+    image/02.jpg
+```
+
+- `input/request.json` 记录模型适配器完成上下文选择与格式转换后的请求。Qwen 读取 `messages`，Responses 读取 `input`，两者都带 `tools`。保留实际使用的任务描述、当前脚本和本轮可见的历史、工具反馈。请求头、密钥和加密内容不写入。
+- `input/images.json` 按出现顺序将 `<image_01>` 等占位符映射到相对本轮目录的 `path` 和 `mime`。同一张图片多次出现会分别编号。根据记录的 MIME 类型和文件原始字节可还原 data URL。无图时映射为 `{}`。
+- `output/response.json` 中的 `text` 是模型公开给出的说明，`commands` 是按顺序解析出的 bash 命令。模型只调用工具时 `text` 为空。需要原始顺序和参数时读取 `output` 中的消息及函数调用。日志不生成额外说明。
+- 网络重试复用本轮输入，`attempts` 表示请求次数。失败轮次记录 `status=error` 和异常类型，格式错误会保留可解析的可见回复。构建 SFT 样本时可先筛选 `status=ok` 且有命令的轮次，再结合工具执行反馈与任务验收结果判断质量。缺少 `response.json` 表示该轮记录尚未完成。
+
+### 其他排查信息
 
 增强状态见 `result.json` 的 `enhancement`。成功时采用可见正文，关闭时直接使用原文。响应未完成（`IncompleteResponse`）、缺少状态（`MissingStatus`）、无正文（`EmptyText`）、无法提取（`UnsupportedOutput`）、拒答（`Refusal`）、意外工具调用（`UnexpectedToolCall`）或无法分离推理块（`UnseparatedReasoning`）时回退原文，具体原因见 `failure_reason`。场景边界标签会转义。网络重试、鉴权和预算规则不变。
 
