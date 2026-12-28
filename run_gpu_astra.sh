@@ -12,7 +12,8 @@ usage() {
 Usage: bash run_gpu_astra.sh [--check] [--key-stdin | --key-env] RUN_ID (01 [02 ...] | --all)
   --check      Validate paths, configuration and inputs offline. No key or rendering.
   --key-stdin  Receive one key from a private pipe (no command-line key).
-  --key-env    Explicitly use the existing GPT_API_KEY for ai-gateway.prod.shu.team.
+  --key-env    Explicitly use the existing GPT_API_KEY for aihub-batch.prod.shu.team.
+  --relay-port PORT  Use only the Pod's dedicated Batch loopback relay (job_astra.sh).
   Default      Prompt without echo on an interactive terminal.
   --all        Run 01 through 08 serially. Otherwise specify the exact IDs in order.
 USAGE
@@ -20,10 +21,17 @@ USAGE
 fail() { printf 'Astra: %s\n' "$*" >&2; exit 2; }
 check=0
 source_mode=prompt
+relay=()
 while (( $# )); do
     case $1 in
         --help|-h) usage; exit 0 ;;
         --check) check=1 ;;
+        --relay-port)
+            (( $# >= 2 )) || fail "Missing loopback port"
+            [[ $2 =~ ^[1-9][0-9]{3,4}$ ]] && (( 1024 <= $2 && $2 <= 65535 )) ||
+                fail "Invalid loopback port"
+            relay=(--batch-relay-port "$2")
+            shift ;;
         --key-stdin|--key-env)
             [[ $source_mode == prompt ]] || fail "Choose one key source"
             source_mode=$1 ;;
@@ -44,7 +52,7 @@ for n in "$@"; do
 done
 
 # Do not inherit an earlier provider, dataset, cache or proxy from the login shell.
-export VC_MODEL=openai/gpt-6.3-astra GPT_API_BASE=https://ai-gateway.prod.shu.team/v1
+export VC_MODEL=openai/gpt-6.3-astra GPT_API_BASE=https://aihub-batch.prod.shu.team/v1
 export VC_RENDER_DEVICE=GPU VC_CUDA_STORE="$R/envs/runtime/cuda-cache"
 VC_OPENVID_ROOT=$(realpath -e -- "$R/../../our_input_vc")
 export VC_OPENVID_ROOT
@@ -54,7 +62,7 @@ if [[ $source_mode != --key-env || $check == 1 ]]; then unset GPT_API_KEY; fi
 out="$R/our_bmk/$run_id"
 work="$R/envs/runtime/cache/cuda-$run_id"
 log="$out.launcher.log"
-for p in "$out" "$work" "$log"; do
+for p in "$out" "$work" "$log" "$out.vllm.log"; do
     [[ ! -e $p && ! -L $p ]] || fail "Use a fresh run ID: $p already exists"
 done
 for p in "$R/our_bmk" "$R/envs/runtime"/{home,tmp,processes,cache,vision} \
@@ -128,4 +136,4 @@ handover() {
 trap handover EXIT
 echo "Live batch log: $log"
 # Restrict the child's environment to this checkout and the assigned CUDA device.
-GPT_API_KEY="$GPT_API_KEY" bash "$R/run_our_bmk.sh" --run-id "$run_id" "$@" 2>&1 | tee -a -- "$log"
+GPT_API_KEY="$GPT_API_KEY" bash "$R/run_our_bmk.sh" "${relay[@]}" --run-id "$run_id" "$@" 2>&1 | tee -a -- "$log"

@@ -110,6 +110,7 @@ def finish_clock(directory, clock):
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--run-id',required=True)
+    ap.add_argument('--batch-relay-port', type=int, help='Astra Batch only, private loopback CONNECT port')
     ap.add_argument('ids',nargs='+',choices=[f'{n:02}' for n in range(1,9)])
     a=ap.parse_args()
     require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}',a.run_id) and len(a.ids)==len(set(a.ids)),'Bad run or IDs')
@@ -120,6 +121,9 @@ def main():
             and not url.query and not url.fragment and not re.search(r'[\s\\]',endpoint)
             and (url.port is None or url.port>0),
             'Use a trusted HTTPS API base without credentials, query or fragment')
+    if a.batch_relay_port is not None:
+        require(endpoint == 'https://aihub-batch.prod.shu.team/v1' and 1024 <= a.batch_relay_port <= 65535,
+                'Expected Astra Batch and an unprivileged loopback port')
     os.environ['GPT_API_BASE']=endpoint
     require(re.fullmatch(r'openai/[A-Za-z0-9][A-Za-z0-9._:/-]*',os.environ.get('VC_MODEL','')),
             'Set VC_MODEL to openai/<model-id>')
@@ -151,6 +155,8 @@ def main():
             env={k:os.environ[k] for k in ('HOME','TMPDIR','XDG_CACHE_HOME','VC_COLOR_ROOT','VC_RENDER_DEVICE','VC_CUDA_CACHE_ID','CUDA_VISIBLE_DEVICES','VC_OPENVID_ROOT','GPT_API_BASE','VC_MODEL','PATH','PYTHONPATH',
               'PYTHONDONTWRITEBYTECODE','PYTHONNOUSERSITE','PYTHONSAFEPATH','LITELLM_LOCAL_MODEL_COST_MAP',
               'MSWEA_SILENT_STARTUP','OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT') if k in os.environ}
+            if a.batch_relay_port is not None:
+                env['HTTPS_PROXY']=f'http://127.0.0.1:{a.batch_relay_port}'
             env['OPENAI_API_KEY']=key
             with (d/'run.log').open('x') as log, subprocess.Popen(cmd,env=env,cwd=V,stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT,text=True,errors='replace') as proc:
