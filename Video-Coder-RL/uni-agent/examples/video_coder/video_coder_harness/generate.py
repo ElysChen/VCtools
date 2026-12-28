@@ -216,7 +216,7 @@ def harness_markers(harness: dict) -> list[str]:
     """Paths of the harness itself; a command mentioning one is blocked (see video_coder_harness.agent)."""
     bpy_env_dir = str(Path(os.path.expandvars(harness["bpy_python"])).parent.parent)
     return [str(PROJECT_ROOT / "video_coder_harness"), str(PROJECT_ROOT / "bin"), str(PROJECT_ROOT / "configs"),
-            bpy_env_dir, str(Path(harness["bpy_python"]).parent / "blender-libs")]
+            bpy_env_dir, str(Path(harness["bpy_python"]).parent / "CGUA" / "lib")]
 
 
 def agent_env_vars(cfg_env: dict, harness: dict) -> dict:
@@ -731,7 +731,7 @@ def main() -> None:
     run_dir = Path(args.output).absolute()
     if run_dir.resolve() != run_dir or REPO_ROOT not in run_dir.parents:
         sys.exit("Output must be inside this project without linked directories")
-    if Path(sys.prefix).resolve() != REPO_ROOT / "envs/vcColor":
+    if Path(sys.prefix).resolve() != REPO_ROOT / "envs/CGUA":
         sys.exit("Unexpected Python environment")
     for path in (args.config, *args.overlay):
         if not Path(path).resolve().is_relative_to(REPO_ROOT):

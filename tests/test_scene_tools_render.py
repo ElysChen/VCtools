@@ -18,7 +18,7 @@ def close(p,q):
 
 s=bpy.context.scene
 assert bpy.app.build_options.cycles and _cycles.with_openimagedenoise
-assert Path(sys.prefix)==Path(__file__).resolve().parents[1]/'envs/vcColor'
+assert Path(sys.prefix)==Path(__file__).resolve().parents[1]/'envs/CGUA'
 for fn in vc.__all__:
     if not fn.startswith('create_'): continue
     kind=fn[7:]

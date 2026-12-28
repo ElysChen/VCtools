@@ -267,7 +267,12 @@ arc=vc.sweep_track(bend,[.05,.02],material=blue)
         with patch.object(g,'versions',return_value={**cfg['artifacts'],key:'tampered'}):
             denied(lambda:g.audit(task,cfg,td,track))
     changed=deepcopy(track)
-    changed['messages'][3]['output']=changed['messages'][3]['output'].replace('99','98')
+    feedback=json.loads(changed['messages'][3]['output'])
+    budget=feedback['turn_budget']
+    assert budget['limit']==cfg['agent']['step_limit']
+    assert budget['remaining_including_next']==budget['limit']-1
+    budget['remaining_including_next']-=1
+    changed['messages'][3]['output']=json.dumps(feedback)
     denied(lambda:g.audit(task,cfg,td,changed))
     import dataclasses
     wrong=dataclasses.replace(task,prompt='Other prompt')

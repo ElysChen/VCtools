@@ -9,7 +9,7 @@ d=Path(__file__).resolve().parent
 target=Path(sys.argv[1]).resolve()
 target.mkdir(exist_ok=True,parents=True)
 os.chdir(target)
-prefix=d/'vcColor'
+prefix=d/'CGUA'
 assert Path(sys.prefix)==prefix and Path(sys.executable).parent==prefix/'bin'
 libs=[bpy, imageio_ffmpeg,minisweagent,litellm,yaml,jinja2,PIL,openai]
 assert all(Path(m.__file__).resolve().is_relative_to(prefix) for m in libs)

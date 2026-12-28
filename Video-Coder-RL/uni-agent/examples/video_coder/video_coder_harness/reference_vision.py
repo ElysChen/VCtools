@@ -1,4 +1,4 @@
-"""CPU-only, image-only analysis. Runs in vcVision_cpu without provider credentials."""
+"""CPU-only, image-only analysis. Runs in CGUA/components/vision without provider credentials."""
 import gc
 import hashlib
 import json

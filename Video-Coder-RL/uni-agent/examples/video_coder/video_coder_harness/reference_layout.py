@@ -16,7 +16,7 @@ from .tasks import file_sha256
 ROOT = Path(__file__).resolve().parents[5]
 RUNTIME = ROOT / "envs/runtime/vision"
 WORKER = Path(__file__).with_name("reference_vision.py")
-PYTHON = ROOT / "envs/vcVision_cpu/bin/python"
+PYTHON = ROOT / "envs/CGUA/components/vision/bin/python"
 FIELDS = ("IMAGE", "CAMERA", "OBJECTS", "RELATIONS", "BLENDER_LAYOUT")
 LAYOUT = "first_frame_layout.py"
 ANNOTATED = "first_frame_annotated.png"

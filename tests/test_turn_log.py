@@ -7,7 +7,6 @@ from unittest.mock import patch
 import httpx
 from PIL import Image
 import run_qwen_local as local
-import run_siliconflow as sf
 from test_prompt_enhance import Offline, Response, action, enhanced
 from video_coder_harness import generate as g
 from video_coder_harness.models import image_data_url
@@ -87,7 +86,7 @@ class TestTurnLog(Offline):
         self.assertEqual((last["status"], last["attempts"], last["output"]), ("error", 3, []))
         self.assertNotIn("private", str(last))
 
-    def test_both_chat_adapters(self):
+    def test_local_chat_adapter(self):
         preview = self.d / "preview.jpg"
         Image.new("RGB", (16, 16), "blue").save(preview)
         ref, frame = image_data_url(self.task.images[0]), image_data_url(preview)
@@ -103,20 +102,27 @@ class TestTurnLog(Offline):
         reply = dict(choices=[dict(finish_reason="tool_calls", message=dict(
             content="Read the scene.", tool_calls=[dict(id="next", type="function",
             function=dict(name="bash", arguments=json.dumps(dict(command="cat main.py"))))]))])
-        for adapter in (sf, local):
-            root = self.d / adapter.__name__ / "run01"
-            model = g.get_model(config=adapter.config()["model"])
-            wrapped = g.BudgetedModel(model, g.CallBudget(1), turn_log=g.TurnLog(root))
-            with patch.dict(os.environ, OPENAI_API_KEY="synthetic-key"), \
-                 patch("httpx.post", return_value=httpx.Response(200, json=reply)) as post, \
-                 patch.object(model, "_calculate_cost", return_value={"cost": 0}):
-                wrapped.query(items)
-            turn = root / "01"
-            self.assertEqual(restore(turn), post.call_args.kwargs["json"])
-            request = (turn / "input/request.json").read_text()
-            self.assertNotIn("base64", request)
-            self.assertNotIn("synthetic-key", request)
-            self.assertEqual([v["path"] for v in load(turn / "input/images.json").values()],
-                             ["image/01.png", "image/02.jpg", "image/03.png"])
-            output = load(turn / "output/response.json")
-            self.assertEqual((output["text"], output["commands"]), ("Read the scene.", ["cat main.py"]))
+        root = self.d / local.__name__ / "run01"
+        model = g.get_model(config=local.config()["model"])
+        wrapped = g.BudgetedModel(model, g.CallBudget(1), turn_log=g.TurnLog(root))
+        with patch.dict(os.environ, OPENAI_API_KEY="synthetic-key"), \
+             patch("httpx.post", return_value=httpx.Response(200, json=reply)) as post, \
+             patch.object(model, "_calculate_cost", return_value={"cost": 0}):
+            wrapped.query(items)
+        turn = root / "01"
+        body = post.call_args.kwargs["json"]
+        self.assertEqual(restore(turn), body)
+        self.assertEqual(post.call_args.args[0], "http://127.0.0.1:8000/v1/chat/completions")
+        self.assertFalse(post.call_args.kwargs["trust_env"])
+        self.assertFalse(body["chat_template_kwargs"]["enable_thinking"])
+        tool = body["messages"][-1]
+        self.assertEqual((tool["role"], tool["tool_call_id"]), ("tool", "c1"))
+        self.assertEqual([p["image_url"]["url"] for p in tool["content"] if p["type"] == "image_url"],
+                         [frame, ref])
+        request = (turn / "input/request.json").read_text()
+        self.assertNotIn("base64", request)
+        self.assertNotIn("synthetic-key", request)
+        self.assertEqual([v["path"] for v in load(turn / "input/images.json").values()],
+                         ["image/01.png", "image/02.jpg", "image/03.png"])
+        output = load(turn / "output/response.json")
+        self.assertEqual((output["text"], output["commands"]), ("Read the scene.", ["cat main.py"]))

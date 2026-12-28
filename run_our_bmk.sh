@@ -10,10 +10,10 @@ for name in $(compgen -e); do
     esac
 done
 export PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8
-E="$R/envs/vcColor"
+E="$R/envs/CGUA"
 B="$R/envs/runtime"
 [[ -x "$E/bin/python" ]] || { echo "Run bash envs/install.sh first" >&2; exit 1; }
-for dir in "$E" "$R/envs/blender-libs" "$B"/{home,tmp,cache,processes} "$R/our_bmk"; do
+for dir in "$E" "$R/envs/CGUA/lib" "$B"/{home,tmp,cache,processes} "$R/our_bmk"; do
     [[ -d "$dir" && "$(realpath -e -- "$dir")" == "$dir" ]] || { echo "Unexpected directory: $dir" >&2; exit 1; }
 done
 [[ "$(realpath -e -- "$E/bin/python")" == "$E"/bin/* ]] || exit 1

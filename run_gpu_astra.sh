@@ -48,7 +48,7 @@ export VC_MODEL=openai/gpt-6.3-astra GPT_API_BASE=https://ai-gateway.prod.shu.te
 export VC_RENDER_DEVICE=GPU VC_CUDA_STORE="$R/envs/runtime/cuda-cache"
 VC_OPENVID_ROOT=$(realpath -e -- "$R/../../our_input_vc")
 export VC_OPENVID_ROOT
-unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_API_BASE VC_SF_PROXY
+unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_API_BASE
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy
 if [[ $source_mode != --key-env || $check == 1 ]]; then unset GPT_API_KEY; fi
 out="$R/our_bmk/$run_id"
@@ -58,12 +58,14 @@ for p in "$out" "$work" "$log"; do
     [[ ! -e $p && ! -L $p ]] || fail "Use a fresh run ID: $p already exists"
 done
 for p in "$R/our_bmk" "$R/envs/runtime"/{home,tmp,processes,cache,vision} \
-         "$R/envs/blender-libs" "$R/envs/vcColor" "$R/envs/vcVision_cpu"; do
+         "$R/envs/CGUA/lib" "$R/envs/CGUA" "$R/envs/CGUA/components/vision"; do
     [[ -d $p && $(realpath -e -- "$p") == "$p" ]] || fail "Missing or linked directory: $p"
 done
-for p in "$R/envs"/{vcColor,vcVision_cpu}/bin/python; do
-    [[ -x $p && $(realpath -e -- "$p") == "$(dirname "$p")"/* ]] || fail "Unexpected Python: $p"
-done
+# Both venv and Conda launchers must resolve to the same CGUA Python.
+py="$R/envs/CGUA/bin/python"
+vision="$R/envs/CGUA/components/vision/bin/python"
+[[ -x $py && $(realpath -e -- "$py") == "$R/envs/CGUA/bin/"* ]] || fail "Unexpected Python: $py"
+[[ -x $vision && $(realpath -e -- "$vision") == "$(realpath -e -- "$py")" ]] || fail "Unexpected Python: $vision"
 [[ -x envs/bpy-python && -r run_our_bmk.sh ]] || fail "Missing project launcher"
 owner=$(stat -c '%u:%g' "$R/our_bmk")
 if [[ -e $VC_CUDA_STORE || -L $VC_CUDA_STORE ]]; then
@@ -76,7 +78,7 @@ if (( EUID == 0 )); then
 fi
 printf 'Astra %s | %s/responses | GPU | serial %s\nInputs: %s\nOutputs: %s\nPFS owner: %s\n' \
        "$VC_MODEL" "$GPT_API_BASE" "$*" "$VC_OPENVID_ROOT" "$out" "$owner"
-env -i PATH="$PATH" VC_OPENVID_ROOT="$VC_OPENVID_ROOT" "$R/envs/vcColor/bin/python" -IB - "$@" <<'PY'
+env -i PATH="$PATH" VC_OPENVID_ROOT="$VC_OPENVID_ROOT" "$R/envs/CGUA/bin/python" -IB - "$@" <<'PY'
 from pathlib import Path
 import sys, yaml
 code = Path.cwd() / "Video-Coder-RL/uni-agent/examples/video_coder"

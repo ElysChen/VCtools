@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 R=Path(__file__).resolve().parent
 CODE=R/'Video-Coder-RL/uni-agent/examples/video_coder'
 if __name__ == '__main__':
-    if Path(sys.prefix).resolve() != R/'envs/vcColor' or CODE.resolve() != CODE:
+    if Path(sys.prefix).resolve() != R/'envs/CGUA' or CODE.resolve() != CODE:
         sys.exit('Use this project’s run_our_bmk.sh')
     runtime=R/'envs/runtime'
     for var,subdir in [('HOME','home'), ('TMPDIR','tmp'), ('XDG_CACHE_HOME','cache')]:
@@ -113,7 +113,7 @@ def main():
     ap.add_argument('ids',nargs='+',choices=[f'{n:02}' for n in range(1,9)])
     a=ap.parse_args()
     require(re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}',a.run_id) and len(a.ids)==len(set(a.ids)),'Bad run or IDs')
-    require(Path(sys.prefix)==R/'envs/vcColor' and os.environ.get('OPENAI_API_KEY'),'Check vcColor and API configuration')
+    require(Path(sys.prefix)==R/'envs/CGUA' and os.environ.get('OPENAI_API_KEY'),'Check CGUA and API configuration')
     endpoint=os.environ.get('GPT_API_BASE','').strip().rstrip('/')
     url=urlsplit(endpoint)
     require(url.scheme=='https' and url.hostname and url.username is None and url.password is None

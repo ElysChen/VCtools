@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Run only benchmark 01 against the local Qwen3.8-27B BF16 vLLM server.
+"""Run one or more samples serially against the local Qwen3.8-27B BF16 vLLM server.
 
 Start the server on 127.0.0.1:8000 with --served-model-name Qwen/Qwen3.8-27B
 --enable-auto-tool-choice --tool-call-parser qwen3_coder. Then run
-    envs/vcColor/bin/python -IBu run_qwen_local.py --run-id local01 01
-Use --check to exercise local vision and tool calling without running 01.
+    envs/CGUA/bin/python -IBu run_qwen_local.py --run-id local_demo 01 02 03
+Use --check to exercise local vision and tool calling without running any benchmark.
 """
 import argparse
 import base64
@@ -26,10 +26,10 @@ SAMPLING = dict(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0,
 
 
 def bootstrap():
-    env = ROOT / "envs/vcColor"
+    env = ROOT / "envs/CGUA"
     runtime = ROOT / "envs/runtime"
     if Path(sys.prefix) != env or not sys.flags.isolated or not sys.flags.dont_write_bytecode:
-        sys.exit("Use envs/vcColor/bin/python -IBu run_qwen_local.py")
+        sys.exit("Use envs/CGUA/bin/python -IBu run_qwen_local.py")
     keep = {k: os.environ[k] for k in ("CUDA_VISIBLE_DEVICES", "VC_CUDA_STORE")
             if k in os.environ}
     os.environ.clear()
@@ -51,8 +51,12 @@ if __name__ == "__main__":
 
 sys.path[:0] = [str(ROOT), str(CODE)]
 import httpx
-import run_siliconflow as adapter
-from run_siliconflow import BASH_TOOL, ProtocolError, VisualResponseModel, batch, g, parts
+from minisweagent.models.utils.actions_toolcall import BASH_TOOL
+from video_coder_harness.models import VisualResponseModel
+from video_coder_harness import generate as g
+import run_our_bmk as batch
+import qwen_adapter as adapter
+from qwen_adapter import ProtocolError, parts
 
 if adapter.MODEL != MODEL:
     raise RuntimeError("The shared response parser expects a different model ID")
@@ -154,38 +158,49 @@ def check(cfg):
     print("LOCAL_TOOL_IMAGES_OK", response["usage"])
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--run-id")
-    parser.add_argument("sample", nargs="?", choices=["01"])
-    args = parser.parse_args()
+    parser.add_argument("samples", nargs="*", help="Distinct IDs 01–08, executed in the order given")
+    args = parser.parse_args(argv)
     if args.check:
-        if args.sample or args.run_id:
+        if args.samples or args.run_id is not None:
             parser.error("--check takes no sample or run ID")
         return check(config())
-    if args.sample != "01" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.run_id or ""):
-        parser.error("Supply --run-id NAME 01")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.run_id or ""):
+        parser.error("Supply --run-id NAME")
+    if (not args.samples or len(set(args.samples)) != len(args.samples)
+            or any(not re.fullmatch(r"0[1-8]", n) for n in args.samples)):
+        parser.error("Supply one or more distinct sample IDs 01–08")
     os.environ["VC_CUDA_CACHE_ID"] = args.run_id
     cfg = config()
-    batch.benchmark_record("01")
+    for number in args.samples:
+        batch.benchmark_record(number)
     base = ROOT / "our_bmk" / args.run_id
     base.mkdir(exist_ok=False)
     print("LOCAL BF16", MODEL, BASE, "output:", base)
     preflight = g.blender_preflight(cfg["harness"])
     batch.save(base / "preflight.json", dict(fingerprint=g.fingerprint(cfg), report=preflight))
     check(cfg)
-    print("START 01")
-    clock = batch.start_clock()
-    try:
-        status = adapter.run_one(base, "01", cfg, preflight)
-    finally:
-        if (base / "01").is_dir():
-            batch.finish_clock(base / "01", clock)
-    print("END 01", status)
-    return int(status != "accepted")
+    failed = []
+    for number in args.samples:
+        print("START", number, flush=True)
+        clock = batch.start_clock()
+        try:
+            status = adapter.run_one(base, number, cfg, preflight)
+        finally:
+            if (base / number).is_dir():
+                batch.finish_clock(base / number, clock)
+        print("END", number, status, flush=True)
+        if status != "accepted":
+            failed.append(number)
+            if status in g.FATAL_ERRORS or status in ("ProtocolError", "ThinkingDetected"):
+                break
+    if failed:
+        print("Failures", failed, "Not started", [n for n in args.samples if not (base / n).exists()])
+    return int(bool(failed))
 
 
 if __name__ == "__main__":
     sys.exit(main())
-

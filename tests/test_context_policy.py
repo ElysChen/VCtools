@@ -7,7 +7,7 @@ import json
 import unittest
 
 from video_coder_harness.context_policy import build_context
-from run_siliconflow import chat_messages
+from run_qwen_local import chat_messages
 from minisweagent.models.litellm_response_model import LitellmResponseModel
 
 

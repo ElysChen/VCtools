@@ -1,8 +1,8 @@
 #!/bin/bash
 set -eu
 D="$(/usr/bin/dirname -- "$(/usr/bin/realpath -e -- "$0")")"
-P="$D/vcColor/bin/python"
-for dir in "$D/vcColor" "$D/blender-libs" "$D/runtime/processes"; do
+P="$D/CGUA/bin/python"
+for dir in "$D/CGUA" "$D/CGUA/lib" "$D/runtime/processes"; do
     [[ "$(/usr/bin/realpath -e -- "$dir")" == "$dir" ]] || exit 1
 done
 S="$(/usr/bin/mktemp -d "$D/runtime/processes/bpy-XXXXXXXX")"
@@ -18,4 +18,4 @@ fi
 if [[ -v CUDA_VISIBLE_DEVICES ]]; then
     device_env+=("CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES")
 fi
-exec /usr/bin/env -i "${device_env[@]}" PATH="$D/vcColor/bin:/usr/bin:/bin" HOME="$S" TMPDIR="$S/tmp" XDG_CACHE_HOME="$S/cache" BLENDER_USER_CONFIG="$S/config" BLENDER_USER_SCRIPTS="$S/scripts" BLENDER_USER_DATAFILES="$S/data" LD_LIBRARY_PATH="$D/blender-libs/lib:/usr/local/nvidia/lib64:/usr/local/nvidia/lib" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 LITELLM_LOCAL_MODEL_COST_MAP=True "$P" -I -B "$@"
+exec /usr/bin/env -i "${device_env[@]}" PATH="$D/CGUA/bin:/usr/bin:/bin" HOME="$S" TMPDIR="$S/tmp" XDG_CACHE_HOME="$S/cache" BLENDER_USER_CONFIG="$S/config" BLENDER_USER_SCRIPTS="$S/scripts" BLENDER_USER_DATAFILES="$S/data" LD_LIBRARY_PATH="$D/CGUA/lib:/usr/local/nvidia/lib64:/usr/local/nvidia/lib" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 LITELLM_LOCAL_MODEL_COST_MAP=True "$P" -I -B "$@"

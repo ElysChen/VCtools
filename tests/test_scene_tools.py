@@ -113,7 +113,7 @@ class Tests(unittest.TestCase):
 
     def test_paths(self):
         self.assertEqual(g.REPO_ROOT,ROOT)
-        self.assertEqual(Path(sys.prefix),ROOT/'envs/vcColor')
+        self.assertEqual(Path(sys.prefix),ROOT/'envs/CGUA')
         self.assertEqual(self.cfg['harness']['bpy_python'],str(ROOT/'envs/bpy-python'))
         folder=self.d/'samples'
         (folder/'01').mkdir(parents=True)

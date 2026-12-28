@@ -6,18 +6,20 @@
 
 ## 1. 安装和自检
 
-在仓库根目录用 Bash 执行。安装和自检都不需要 API Key。
+在仓库根目录用 Bash 执行。安装和离线自检不需要 GPU 或 API Key。只需管理一个项目级 Conda 环境 `envs/CGUA`。脚本按路径选择解释器，无需手动激活环境、安装 uv 或构建镜像。
 
-- 使用 Linux x86_64、glibc 2.28 或更新版本、Bash、GNU sed 和 coreutils。程序会执行模型生成的 Bash 和 Python，请用普通账号运行，避免挂载敏感数据。
-- 确保 `conda` 在 PATH 中，能访问 conda-forge 和 PyPI。安装系统 FFmpeg、FFprobe 和必要的图形运行库。CPU 模式无需桌面版 Blender 或 GPU。
-- 默认使用 8 个 CPU 线程。安装后的环境约 1.6 GiB，下载、解包、缓存和输出还需额外磁盘空间。建议放在不含空格、冒号和符号链接的路径中，移动项目后在新位置重新安装。
+- 使用 Linux x86_64。建议使用 Ubuntu 22.04 或更新版本，已验证的部分推理 wheel 使用 manylinux_2_34。确保 Conda 在 PATH 中，项目绝对路径不含空格、冒号或符号链接。环境包含绝对路径，移动项目后应在新位置重新安装。
+- 准备好软件包和权重的下载空间。安装需要访问 conda-forge、PyPI、PyTorch CPU wheel 源、GitHub、Meta 和 Hugging Face。安装前请核对 [SAM 2 许可](https://github.com/facebookresearch/sam2) 和 [MoGe-2 权重许可](https://huggingface.co/microsoft/moge-2-vits-normal)（CC BY-NC-SA 4.0，注意非商业使用条件）。
+- 程序会执行模型生成的 Bash 和 Python。推荐普通账号，避免挂载敏感数据。若用共享文件系统，在开发机的最终路径安装，计算容器必须挂载相同绝对路径，并具备兼容的系统库、FFmpeg 和 FFprobe。GPU 模式还需要可见的 A800 及兼容驱动。
 
-以 Debian / Ubuntu 为例，缺少系统依赖时可由管理员安装。
+Debian / Ubuntu 缺少基础工具或图形运行库时，可由管理员安装。
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bash coreutils sed ffmpeg libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
+sudo apt-get install -y bash coreutils sed curl ca-certificates tar ffmpeg libgl1 libegl1 libx11-6 libxext6 libxrender1 libxi6 libxfixes3 libxkbcommon0 libsm6 libice6 libgomp1
 ```
+
+在项目根目录安装并验证。
 
 ```bash
 bash envs/install.sh
@@ -25,55 +27,23 @@ bash envs/check.sh quick
 bash run_our_bmk.sh --help
 ```
 
-看到 `CHECKS PASSED` 后即可准备输入。`quick` 使用合成数据检查 Python 单测、短视频编解码、Cycles、OIDN 降噪和 26 个场景函数。可选的 `bash envs/check.sh full` 还会做 80 帧渲染、模拟模型交互、提交验收和异常场景检查，CPU 上可能需要数分钟。自检产物位于 `envs/checks/`。
+`install.sh` 安装下表中的三个组件和首帧分析权重。安装后可选用 `conda activate "$PWD/envs/CGUA"`。开发机上可以不装 NVIDIA 驱动，本地 Qwen 请在 GPU 机器上启动。
 
-| 文件 | 用途 |
-|---|---|
-| `envs/vcColor.linux-64.lock.txt` | 主 Conda 环境，包含 Python 3.11 和 pip 等基础组件。 |
-| `envs/blender-libs.linux-64.lock.txt` | Blender 所需的附加动态库，单独安装到 `envs/blender-libs/`。 |
-| `envs/requirements.lock.txt` | Python 依赖版本，包括 bpy 4.5.14、mini-swe-agent 2.4.6、LiteLLM 1.103.1。 |
-| `envs/install_bpy.py` | 处理特定 CPython 3.11 版 bpy wheel 的已知元数据错误。仅在文件摘要和原始标签均符合预期时修复标签。 |
-| `envs/bpy-python` | 渲染进程入口，清空继承的环境，使用独立的库、配置、缓存和临时目录。 |
+| 目录 | 用途 | 依赖清单（均在 envs 下） |
+|---|---|---|
+| `envs/CGUA` | Conda 主环境，Python 3.11.18、Harness、bpy 4.5.14 和 Blender 动态库 | `CGUA.linux-64.lock.txt`、`requirements.lock.txt` |
+| `envs/CGUA/components/vision` | 独立 venv，使用 CPU 版 PyTorch 2.7.1、SAM 2.1 Hiera Small 和 MoGe-2 ViT-S | `vision.requirements.lock.txt` 和安装脚本中锁定的源码 |
+| `envs/CGUA/components/inference` | 独立 venv，使用 PyTorch 2.10.0+cu128、vLLM 0.19.1、Transformers 5.8.1 | `inference.requirements.lock.txt` |
 
-安装脚本使用两个项目内的 Conda 前缀，无需手动激活。请用安装脚本完成整个过程，单独运行 pip 会遗漏动态库和运行目录。仓库只存放可重建环境所需的文本和脚本，二进制依赖在安装时下载。
+两个 venv 共用主解释器，各自加载所需版本的 NumPy、PyTorch 和其他库。不要把三份 pip 清单装入同一个 site-packages。`envs/install_bpy.py` 处理特定 bpy wheel 的标签问题，`envs/bpy-python` 负责渲染进程的动态库路径及临时目录。模型、编译缓存、临时文件均在 `envs/runtime/`，与 CGUA 分开保存。安装脚本不会下载约 55.6 GB 的 Qwen 权重，使用远程模型时无需下载。
 
-### 可选的 CPU 首帧分析环境
+`quick` 检查三个组件、工具和轨迹单测、视频编解码、Cycles、OIDN 及场景函数。看到 `CHECKS PASSED` 表示通过。可选的 `bash envs/check.sh full` 还会做 80 帧合成渲染、模拟模型交互与提交验收。自检产物位于 `envs/checks/`。
 
-在运行任务前，可在项目根目录用 Bash 单独安装视觉依赖。主解释器和 Blender 仍使用原环境。下面使用 SAM 2.1 Hiera Small、MoGe-2 ViT-S Normal 和 OpenCV。先核对 [SAM 2 许可](https://github.com/facebookresearch/sam2) 和 [MoGe-2 权重许可](https://huggingface.co/microsoft/moge-2-vits-normal)（CC BY-NC-SA 4.0，注意非商业使用条件）。权重、缓存和新环境均不提交到 Git。
-
-```bash
-set -euo pipefail
-root="$PWD"
-x="$root/envs/vcVision_cpu"
-z="$root/envs/runtime/vision"
-test ! -e "$x"
-mkdir -p "$z"/{home,tmp,cache,pkgs,pip,src,weights}
-export CONDA_PKGS_DIRS="$z/pkgs" PIP_CACHE_DIR="$z/pip" TMPDIR="$z/tmp"
-conda create -y --copy --no-default-packages -p "$x" --file envs/vcColor.linux-64.lock.txt
-export SAM2_BUILD_CUDA=0
-"$x/bin/python" -IB -m pip install --index-url https://download.pytorch.org/whl/cpu --no-deps torch==2.7.1+cpu torchvision==0.22.1+cpu
-"$x/bin/python" -IB -m pip install --no-build-isolation -r envs/vision.requirements.lock.txt
-fetch_source() {
-    local name="$1" repo="$2" commit="$3" digest="$4"
-    curl -fLsS --retry 2 "https://codeload.github.com/$repo/tar.gz/$commit" -o "$z/$name.tar.gz"
-    echo "$digest  $z/$name.tar.gz" | sha256sum -c -
-    mkdir "$z/src/$name"
-    tar -xzf "$z/$name.tar.gz" --strip-components=1 -C "$z/src/$name"
-}
-fetch_source sam2 facebookresearch/sam2 2b90b9f5ceec907a1c18123530e92e794ad901a4 1f2fbfad3ffa38110368abac76c6ef9df9c282a66d5c2807bc94abf4d2fb30f8
-fetch_source MoGe microsoft/MoGe 7ff472ddecc2f05fa2efc5396337b3e0de5f7247 d3679194a3ed08e42d0b56dc4e5d4663c2c13dca403255454dd127003aa66d2d
-fetch_source utils3d-moge EasternJournalist/utils3d-moge 62f09d58509485564e24d5d9f6aac9ee9ebc0c37 a6917f2e641b1221daf2e2df06f4605e1754defa07abf4059fc514ddbebffc68
-"$x/bin/python" -IB -m pip install --no-build-isolation --no-deps "$z/src/sam2" "$z/src/utils3d-moge"
-"$x/bin/python" -IB -m pip check
-curl -fLsS --retry 2 https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt -o "$z/weights/sam2.pt"
-curl -fLsS --retry 2 https://huggingface.co/microsoft/moge-2-vits-normal/resolve/3e105a1bb4e1b8e432f7533703854b9397fd8905/model.pt -o "$z/weights/moge.pt"
-```
-
-视觉子进程仅加载本地权重，首次推理前校验其 SHA-256。SAM 2 不编译 CUDA 后处理扩展。MoGe 使用固定源码中的 v2 模块。模型输入只有首帧。缓存位于 `envs/runtime/vision/layouts/`，按首帧和处理程序摘要区分，包含原图衍生的编号图，请按输入数据同等保护。缺少视觉环境或子进程失败时记录 `unavailable` 并退回原图和文字，若仅缺深度可得到 `2d_only`。要比较完整布局效果请检查 `reference/manifest.json` 的 `status=ready`、区域数量和有效三维位置。记录被更改将导致校验失败。
+首帧分析仅使用本地权重和输入首帧，首次推理前会核验权重 SHA-256。缓存位于 `envs/runtime/vision/layouts/`，包含原图衍生的编号图，请按输入数据同等保护。缺少视觉环境或子进程失败时记录 `unavailable` 并退回原图和文字，若仅缺深度可得到 `2d_only`。完整布局可核查 `reference/manifest.json` 中的 `status=ready`、区域数量和三维位置。
 
 ## 2. 准备输入
 
-默认读取仓库根目录下的 `openvid_samples/`。只需提供本次要运行的编号，可使用 `01` 至 `08`。
+Astra 专用脚本和本地 Qwen 均使用仓库根目录相对路径 `../../our_input_vc/`。通用入口 `run_our_bmk.sh` 默认使用 `openvid_samples/`。目录结构相同，只需提供本次运行的编号，可使用 `01` 至 `08`。
 
 ```text
 openvid_samples/
@@ -85,12 +55,12 @@ openvid_samples/
     └── first_frame.png
 ```
 
-每个目录下只需非空的 UTF-8 文字和单帧 PNG。请用普通文件，避免符号链接和硬链接。基准入口仅读取这两份输入，无需真实视频或解码元数据。也可设置 `export VC_OPENVID_ROOT=/absolute/path/to/samples`。相对路径始终按仓库根目录解析。
+每个目录下只需非空的 UTF-8 文字和单帧 PNG。请用普通文件，避免符号链接和硬链接。基准入口仅读取这两份输入，无需真实视频或解码元数据。通用入口也可设置 `export VC_OPENVID_ROOT=/absolute/path/to/samples`。相对路径始终按仓库根目录解析。
 
-如果还没有数据，可在首次安装后运行下面的代码创建一份最小示例。已有 `01` 目录时会退出，避免覆盖文件。
+如果还没有数据，可在首次安装后运行下面的代码为通用入口创建最小示例。用于 Astra 专用脚本或本地 Qwen 时，把代码中的 `openvid_samples/01` 改为 `../../our_input_vc/01`。已有 `01` 目录时会退出，避免覆盖文件。
 
 ```bash
-envs/vcColor/bin/python -I -B - <<'PY'
+envs/CGUA/bin/python -I -B - <<'PY'
 from pathlib import Path
 from PIL import Image, ImageDraw
 d = Path("openvid_samples/01")
@@ -109,6 +79,10 @@ PY
 ```
 
 ## 3. 配置模型并运行
+
+### Astra 通过 Responses API 运行
+
+使用普通网关和 A800 时，可直接参考下方的 Astra 专用入口。以下通用入口可自行指定服务地址和模型名。
 
 使用自己有权限访问的 HTTPS 服务。模型需要支持 OpenAI Responses API、图片输入、函数调用及在工具结果中接收预览图。服务地址填 API 根地址（通常以 `/v1` 结尾），不含 `/responses`、密钥、查询参数或片段。模型名采用 LiteLLM 的 `openai/<模型 ID>` 格式。默认推理强度为 `high`，请核对服务支持情况。
 
@@ -132,27 +106,80 @@ PY
 - 每个编号在同一批次只能出现一次。启动后先做一次 4 帧合成预检，再依次打印 `START` 和 `ACCEPTED` 或 `FAILED`。认证失败等错误可能提前结束批次。
 - 成功示例的视频位于 `our_bmk/demo_01/01/output.mp4`。已有批次目录不会被复用。
 
+### 在 A800 上使用 Astra 专用入口
+
+已有普通网关权限时，可在能直连网关的任务容器中使用下列命令。入口按编号从仓库根目录的 `../../our_input_vc/` 读取输入，会清空代理变量。先用 `--check` 离线核对环境路径、配置和输入。正式运行时在交互终端按提示输入密钥。若容器不能直连网关，需要先解决网络接入问题，安装 CGUA 不会建立中继。
+
+```bash
+bash run_gpu_astra.sh --check astra_demo_01 01
+bash run_gpu_astra.sh astra_demo_01 01
+```
+
+### 在单张 A800 上运行本地 Qwen
+
+仅这条路线需要本地模型权重。请先按模型许可获得官方 Qwen3.8-27B BF16 权重。下面的命令可在能访问 Hugging Face 的开发机执行。已有完整权重时跳过下载。
+
+```bash
+envs/CGUA/components/inference/bin/hf download Qwen/Qwen3.8-27B \
+    --local-dir "$PWD/envs/runtime/models/Qwen3.8-27B"
+```
+
+在 GPU 主机或同一任务容器中，用第一个终端启动模型服务。示例使用一张 A800 80 GB，建议 6 CPU、64 GiB 主机内存，预留部分显存给 Cycles。集群上先把项目、环境、权重和输入目录挂载到与开发机相同的路径。
+
+```bash
+export PATH="$PWD/envs/CGUA/components/inference/bin:$PATH"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1
+export VLLM_USE_FLASHINFER_SAMPLER=0 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
+envs/CGUA/components/inference/bin/python -Bu -m vllm.entrypoints.openai.api_server \
+    --model "$PWD/envs/runtime/models/Qwen3.8-27B" --served-model-name Qwen/Qwen3.8-27B \
+    --host 127.0.0.1 --port 8000 --dtype bfloat16 --tensor-parallel-size 1 \
+    --gpu-memory-utilization 0.86 --max-model-len 73728 --max-num-seqs 1 \
+    --max-num-batched-tokens 4096 --enforce-eager --enable-prefix-caching \
+    --limit-mm-per-prompt '{"image":9,"video":0}' --skip-mm-profiling \
+    --enable-auto-tool-choice --tool-call-parser qwen3_coder \
+    --chat-template-content-format openai --enable-prompt-tokens-details
+```
+
+在同一主机或容器的第二个终端进入项目根目录。本地入口只向 `http://127.0.0.1:8000/v1/chat/completions` 发送模型请求，无需外部 API Key。保留提示词增强，关闭 thinking，工具预览图直接放在对应的 `role=tool` 消息里。如果最近一次预览已移出上下文中的五轮工具调用窗口，Harness 会将它作为工作区信息保留。
+
+```bash
+# 查看模型是否就绪。可选的 --check 只用两张合成图片验证工具调用。
+curl -fsS --noproxy '*' http://127.0.0.1:8000/v1/models
+envs/CGUA/bin/python -IBu run_qwen_local.py --check
+```
+
+下面两条命令按需选择一条，每次使用新的运行 ID。
+
+```bash
+# 单个样例
+envs/CGUA/bin/python -IBu run_qwen_local.py --run-id local_demo_01 01
+
+# 同一服务按给定顺序串行运行三个样例
+envs/CGUA/bin/python -IBu run_qwen_local.py --run-id local_demo_01_03 01 02 03
+```
+
+- 在 `--run-id` 后明确列出至少一个不重复的编号（01–08）。输入为 `../../our_input_vc/<编号>/prompt.txt` 和 `first_frame.png`。所有输入通过检查后，整批执行一次 Blender 预检和一次图文工具自检。
+- 每例独立增强、编程（最多 40 轮）、验收和计时。计时从该例开始到发布或失败，不含模型服务启动和整批预检。结果保存在 `our_bmk/<run-id>/<编号>/`。成功时可查看 `output.mp4`，每例的 `timing.json` 记录耗时及轨迹、视频是否已保存。
+- 普通单例失败（例如耗尽轮数）后继续下一例。协议错误、意外返回思考内容、致命服务错误或未处理的异常会中止批次。只要有失败，命令就以非零状态退出。运行完毕后在第一个终端停止本次服务。
+
 ### A800 渲染与 CUDA 缓存
 
 使用 GPU 入口时，给容器分配一张可见的 A800，确保驱动支持 CUDA，且容器内可运行 `nvidia-smi`。GPU 预检限时 600 秒，CPU 预检限时 120 秒。缺少可用的单张 A800 时程序会提示 `GPU_FALLBACK` 并尝试 CPU。预检时若已经进入渲染后超时，程序会终止并打印阶段日志。
 
-下面以硅基流动 Qwen、关闭思考、只跑 01 为例。根据安装位置调整输入和缓存目录。请在可信的、仅本人可读写的持久卷上创建缓存目录。把同一目录挂载给每次任务，可以跨容器复用缓存。
+Astra 专用脚本使用项目的 `envs/runtime/cuda-cache/`。本地 Qwen 默认使用相同位置。将仓库和缓存挂在同一持久卷上即可跨任务复用。若本地 Qwen 需要单独指定持久缓存目录，可在启动运行脚本前执行以下命令。
 
 ```bash
-export VC_OPENVID_ROOT="$PWD/openvid_samples"
 export VC_CUDA_STORE="$HOME/.cache/vctools-cuda"
 mkdir -p -m 700 "$VC_CUDA_STORE"
-bash run_gpu_qwen.sh demo_gpu_01 01
 ```
 
-- 首次使用时会编译内核，预检通过后再在终端隐藏输入密钥。如果服务需要代理，可用 `VC_SF_PROXY` 指定不含凭据的代理地址。运行 ID 后可传多个编号，省略编号会依次执行 01–08。
 - `VC_CUDA_STORE` 需要绝对路径，目录权限为 700，路径不要经过符号链接。不设置时默认保存到项目的 `envs/runtime/cuda-cache/`。如果每次启动都复制项目到临时目录，务必显式指向持久卷。只使用本人可信的缓存。
 - 预检前按 Blender 版本、GPU 计算能力、驱动版本和 PTX 文件摘要匹配快照并校验文件，恢复到本次运行独立的 CUDA 缓存。检查 `our_bmk/<run-id>/preflight.json` 的 `report.cuda_cache`。`source=cold` 表示没有匹配快照，`restored` 表示已恢复文件，实际是否复用还要看首次渲染耗时。`local` 表示本次运行目录已有缓存。缓存不可用时查看 `CUDA_CACHE` 日志。缓存与视频、轨迹及模型服务的提示词缓存相互独立。
 - 个人缓存和已安装环境不随 Git 仓库发布。使用其他机器或新驱动后，首次渲染可能重新编译。
 
 ## 4. 从输入到输出
 
-顶层的 `run_our_bmk.sh` 准备项目私有运行环境，`run_our_bmk.py` 负责串行调度和最终发布。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
+Astra 由 `run_our_bmk.sh` 和 `run_our_bmk.py` 启动。针对本地 Qwen，`run_qwen_local.py` 负责调用 vLLM 和串行调度，`qwen_adapter.py` 转换模型回复并执行单个样例。两条路线共用 Harness 和 `run_our_bmk.py` 中的计时与发布检查。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
 
 | 阶段 | 执行者与代码 | 数据如何流转 |
 |---|---|---|
