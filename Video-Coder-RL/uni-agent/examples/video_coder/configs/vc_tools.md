@@ -145,10 +145,12 @@ for i in range(3):
 base = vc.on_plane((.5,.6), (0,0,0), (0,0,1), camera=cam)
 ```
 
-For an 80-frame shot, vary a path without writing vertex animation:
+Vary a path over the scene’s frame range without writing vertex animation.
 
 ```python
-keys = [(1, 0.0), (24, 0.3), (56, -0.2), (80, 0.0)]
+import bpy
+last = bpy.context.scene.frame_end
+keys = [(1, 0.0), (24, 0.3), (56, -0.2), (last, 0.0)]
 def path(frame):
     bend = vc.interpolate(keys, frame, mode='SMOOTHSTEP')
     return [(0, 0, 0), (0.3*bend, 0, 1), (bend, 0, 2)]

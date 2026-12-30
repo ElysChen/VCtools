@@ -55,7 +55,8 @@ def test(d):
     assert (h['preflight_timeout'],h['preview_timeout'],cfg['environment']['timeout'],
             cfg['agent']['wall_time_limit_seconds'],h['final_render_timeout'])==(120,1200,1500,10800,7200)
     assert cfg['model']['model_kwargs']['reasoning_effort']=='high'
-    assert h['frame_count']==80 and h['fps']==16 and h['resolution']==[832,480]
+    assert h['frame_count']==h['max_frame_count']==81
+    assert h['fps']==16 and h['resolution']==[832,480]
     root=d/'synthetic'
     w=root/'01'
     w.mkdir(parents=True)

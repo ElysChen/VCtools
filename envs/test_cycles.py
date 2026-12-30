@@ -93,6 +93,6 @@ for state in (False,True):
     bpy.ops.render.render(write_still=True)
     record('single-'+str(state),t)
 if '--quick' not in sys.argv:
-    render('full',80,832,480,True)
+    render('full',81,832,480,True)
 record('total',t0)
 print('ENV_OK',flush=True)

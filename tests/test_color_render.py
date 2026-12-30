@@ -27,14 +27,14 @@ def bench(d):
     import itertools,io
     s=bpy.context.scene
     init=time.monotonic()-t0
-    s.frame_end=80
+    s.frame_end=81
     s.render.fps=16
     ts=time.monotonic()
     exec(fixture,{'bpy':bpy})
     build=time.monotonic()-ts
     table=[]
     for mode,k,denoise in itertools.product(('preview','final'),(4,8,16,32),(False,True)):
-        profile=setup(s,dict(frame_count=80,fps=16,threads=8,max_bounces=4,preview_width=416,
+        profile=setup(s,dict(frame_count=s.frame_end,fps=16,threads=8,max_bounces=4,preview_width=416,
                         resolution=(832,480),oidn=denoise,preview_samples=k,final_samples=k),mode)
         s.render.image_settings.file_format='PNG'
         times=[]
@@ -67,7 +67,7 @@ def run(d):
     from video_coder_harness.execution_policy import allowed_command
     from video_coder_harness.models import split_images
     h=load_config('configs/teacher.yaml',['configs/gpt_local.yaml'])['harness']
-    for name,source in [('moving',fixture),('static',fixture+'\ncube.animation_data_clear()\n'),('black',fixture+'\nfor ob in s.objects:\n    if ob.type=="MESH": ob.hide_render=True\n'),('camera',fixture+'\ncube.animation_data_clear()\nfor i,x in [(1,0),(80,2)]:\n    s.camera.location.x=x\n    s.camera.keyframe_insert(data_path="location",frame=i)\n'),('grey',fixture.replace('(.2,.01,.005,1)','(.1,.1,.1,1)').replace('(1,.64,.05,1)','(.4,.4,.4,1)'))]:
+    for name,source in [('moving',fixture),('static',fixture+'\ncube.animation_data_clear()\n'),('black',fixture+'\nfor ob in s.objects:\n    if ob.type=="MESH": ob.hide_render=True\n'),('camera',fixture+'\ncube.animation_data_clear()\nfor i,x in [(1,0),(s.frame_end,2)]:\n    s.camera.location.x=x\n    s.camera.keyframe_insert(data_path="location",frame=i)\n'),('grey',fixture.replace('(.2,.01,.005,1)','(.1,.1,.1,1)').replace('(1,.64,.05,1)','(.4,.4,.4,1)'))]:
         work=d/name
         work.mkdir()
         p=work/'main.py'
@@ -84,7 +84,7 @@ def run(d):
             shutil.copy(p,full/p.name)
             r=execute(full/p.name,full,h,'final')
             print('FULL',r.get('error'),r['problems'],r['seconds'],flush=True)
-            assert r['ok'] and r['video']['n_frames']==80
+            assert r['ok'] and r['video']['n_frames']==h['frame_count']
             prev=json.loads((work/detail['directory']/'report.json').read_text())
             assert prev['scene']['moving_mesh_positions']==r['scene']['moving_mesh_positions']
     print('COLOR_TESTS_OK',flush=True)

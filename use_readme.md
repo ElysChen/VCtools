@@ -1,6 +1,6 @@
 # VCtools v2 使用说明
 
-输入一段文字和一张首帧 PNG，程序让视觉语言模型（VLM）编写 Blender 场景，检查脚本、预览动作并按需修改。脚本提交后，使用 Cycles 在 CPU 或 A800 上独立渲染 5 秒的 H.264 视频。视频直接来自 3D 场景，流程不调用后续视频生成模型。
+输入一段文字和一张首帧 PNG，程序让视觉语言模型（VLM）编写 Blender 场景，检查脚本、预览动作并按需修改。脚本提交后，使用 Cycles 在 CPU 或 A800 上独立渲染 81 帧、16 FPS 的 H.264 视频。第 81 帧的时间戳为 5 秒，视频总时长为 5.0625 秒。视频直接来自 3D 场景，流程不调用后续视频生成模型。
 
 本项目基于 [Video-Coder](https://github.com/CYWang735/Video-Coder) 的推理流程，使用 mini-swe-agent、LiteLLM 和 Blender 的 Python 模块。这里提供推理代码、工具函数、提示词、环境锁文件和合成测试。训练流程、模型权重、凭证、数据集和历史实验产物均未打包。
 
@@ -37,7 +37,7 @@ bash run_our_bmk.sh --help
 
 两个 venv 共用主解释器，各自加载所需版本的 NumPy、PyTorch 和其他库。不要把三份 pip 清单装入同一个 site-packages。`envs/install_bpy.py` 处理特定 bpy wheel 的标签问题，`envs/bpy-python` 负责渲染进程的动态库路径及临时目录。模型、编译缓存、临时文件均在 `envs/runtime/`，与 CGUA 分开保存。安装脚本不会下载约 55.6 GB 的 Qwen 权重，使用远程模型时无需下载。
 
-`quick` 检查三个组件、工具和轨迹单测、视频编解码、Cycles、OIDN 及场景函数。看到 `CHECKS PASSED` 表示通过。可选的 `bash envs/check.sh full` 还会做 80 帧合成渲染、模拟模型交互与提交验收。自检产物位于 `envs/checks/`。
+`quick` 检查三个组件、工具和轨迹单测、视频编解码、Cycles、OIDN 及场景函数。看到 `CHECKS PASSED` 表示通过。可选的 `bash envs/check.sh full` 还会做 81 帧合成渲染、模拟模型交互与提交验收。自检产物位于 `envs/checks/`。
 
 首帧分析仅使用本地权重和输入首帧，首次推理前会核验权重 SHA-256。缓存位于 `envs/runtime/vision/layouts/`，包含原图衍生的编号图，请按输入数据同等保护。缺少视觉环境或子进程失败时记录 `unavailable` 并退回原图和文字，若仅缺深度可得到 `2d_only`。完整布局可核查 `reference/manifest.json` 中的 `status=ready`、区域数量和三维位置。
 
@@ -208,7 +208,7 @@ Astra 由 `run_our_bmk.sh` 和 `run_our_bmk.py` 启动。针对本地 Qwen，`ru
 |---|---|
 | 编程预算 | 40 轮，交互限时 10,800 秒。剩余 10 轮时优先收尾，剩余 4 轮时优先提交可用版本。 |
 | 预览 | 8 张 416×240 图像，4 samples，限时 1,200 秒。 |
-| 终渲 | 832×480，16 FPS，80 帧，16 samples，限时 7,200 秒。 |
+| 终渲 | 832×480，16 FPS，81 帧，16 samples，限时 7,200 秒。 |
 | 渲染器 | 默认 Cycles CPU 8 线程，A800 模式 Cycles CUDA 配 6 个 CPU 线程，OIDN CPU 降噪，最大 4 次反弹。 |
 
 ## 5. 输出与排查

@@ -15,8 +15,8 @@ harness:
   preview_frames: 8
   preview_width: 416
   fps: 16
-  frame_count: 80
-  max_frame_count: 80
+  frame_count: 81
+  max_frame_count: 81
   resolution: [832, 480]
   output_video: output.mp4
   script_name: main.py
