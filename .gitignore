@@ -23,6 +23,7 @@ __pycache__/
 # Inputs, runs, embedded images and exported media
 /openvid_samples/
 /our_bmk/
+/sft_data/
 /samples/
 /data/
 /outputs/

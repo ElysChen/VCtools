@@ -13,6 +13,8 @@
 | [job_qwen.sh](scripts/job_qwen.sh) | 同一容器启动 Qwen3.8-27B BF16，Chat Completions，关闭 thinking | 1 张 A800、6 核、64 GiB | 本地权重，无需 API Key |
 | [job_astra.sh](scripts/job_astra.sh) | Astra high，Batch 网关的 Responses API | 1 张 A800、6 核、32 GiB | 有该网关和模型权限的密钥，启动后隐藏输入一次 |
 
+需要同时采集多个 Astra 样例时，请参阅[并行入口与监控](use_readme.md#在一个-a800-任务内并行采集-astra-轨迹)。
+
 ### 公共准备
 
 示例假设个人 PFS 挂载根目录是开发机的 `$HOME`，任务容器挂载到相同绝对路径。项目、`envs/CGUA`、`envs/runtime` 和 `../../our_input_vc` 都要在挂载范围内。若挂载根目录不同，请修改 `PFS_ROOT`。平台镜像提供系统和驱动环境，脚本从 PFS 使用已经安装的 CGUA。任务运行期间不要移动仓库、切换分支或替换环境。
@@ -88,7 +90,7 @@ tmux new-session -d -s "$RUN" -c "$ROOT" bash scripts/job_astra.sh --relay "$RUN
 ssmlp job logs "$JOB" --tail 30
 ```
 
-中继只连接 `aihub-batch.prod.shu.team:443`，两端通过个人 PFS 的私有目录 `our_bmk/.relay-$RUN` 交接短期客户端证书及私钥，使用双向 TLS。容器只在回环高端口接受该域名的 CONNECT，保留网关 HTTPS 证书校验。无需修改 hosts 或设置全局代理。开发机需保持在线，正常退出时中继自动清理，最长运行 24 小时。可用 `tmux attach -t "$RUN"` 查看中继，按 Ctrl+B 再按 D 离开并保留会话。
+中继只连接 `aihub-batch.prod.shu.team:443`，两端通过个人 PFS 的私有目录 `our_bmk/.relay-$RUN` 交接短期客户端证书及私钥，使用双向 TLS。容器只在回环高端口接受该域名的 CONNECT，保留网关 HTTPS 证书校验。无需修改 hosts 或设置全局代理。开发机需保持在线，正常退出时中继自动清理，最长运行 48 小时。可用 `tmux attach -t "$RUN"` 查看中继，按 Ctrl+B 再按 D 离开并保留会话。
 
 **出现 `KEY_READY` 时**，在原开发机终端执行下列命令。核对是本人本次任务，保留交互式 TTY。仅在 `Astra gateway API key (hidden):` 提示后粘贴密钥本身并回车。不要把密钥写进提交命令、环境参数、脚本或 PFS 文件。
 

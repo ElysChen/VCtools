@@ -19,6 +19,8 @@ import httpx
 HOST = "aihub-batch.prod.shu.team"
 MODELS = f"https://{HOST}/v1/models"
 WAIT = 600
+RELAY_HOURS = 48
+CERT_DAYS = (RELAY_HOURS + 23) // 24 + 1
 
 
 async def copy(reader, writer):
@@ -80,7 +82,7 @@ async def serve(d, address):
         tmp = Path(tmp)
         for name in ("astra-relay", "pod"):
             subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                            "-days", "2", "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}",
+                            "-days", str(CERT_DAYS), "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}",
                             "-keyout", f"{name}.key", "-out", f"{name}.crt"],
                            cwd=tmp, check=True, stderr=subprocess.DEVNULL)
         ctx = tls_context(tmp, True)
@@ -94,7 +96,8 @@ async def serve(d, address):
                 (tmp / "ready").write_text(f"{ip} {server.sockets[0].getsockname()[1]}")
                 (tmp / "ready").rename(d / "ready")
                 print("RELAY_READY", d.name, "->", HOST)
-                async with asyncio.timeout(24 * 3600):
+                print("Relay lifetime limit (hours):", RELAY_HOURS)
+                async with asyncio.timeout(RELAY_HOURS * 3600):
                     while not (d / "finished").exists():
                         await asyncio.sleep(2)
             finally:
@@ -161,9 +164,10 @@ async def receive_key(path, client):
         path.parent.rmdir()
 
 
-async def job(args, d, path):
+async def job(args, d, path, *, run_batch=None):
+    """One authenticated session and relay for the entire serial or parallel batch."""
     proxy = None
-    options = []
+    port = None
     try:
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=15) as direct:
@@ -173,7 +177,6 @@ async def job(args, d, path):
                 sys.exit("Direct connection failed. Check authorized relay access.")
             proxy = await start_proxy(d)
             port = proxy.sockets[0].getsockname()[1]
-            options = ["--relay-port", str(port)]
         async with httpx.AsyncClient(trust_env=False, timeout=30,
                 proxy=f"http://127.0.0.1:{port}" if proxy else None) as client:
             if proxy:
@@ -182,6 +185,9 @@ async def job(args, d, path):
             if response.status_code not in (200, 401, 403):
                 sys.exit("Unexpected /v1/models status")
             key = await receive_key(path, client)
+        if run_batch is not None:
+            return await run_batch(key, port)
+        options = ["--relay-port", str(port)] if port is not None else []
         proc = await asyncio.create_subprocess_exec(
             "bash", "run_gpu_astra.sh", "--key-stdin", *options, args.run, *args.samples,
             stdin=asyncio.subprocess.PIPE, start_new_session=True)
@@ -220,19 +226,24 @@ async def main():
     path = Path("/tmp") / f"vc-astra-{args.run}" / "key.sock"
     if args.send_key and not args.samples:
         return send_key(path)
-    parent = Path.cwd() / "our_bmk"
-    if parent.is_symlink() or parent.stat().st_mode & 0o077:
-        sys.exit("Expected private our_bmk (700)")
-    d = parent / f".relay-{args.run}"
+    d = relay_directory(args.run)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     if args.relay and len(args.samples) == 1:
         return await serve(d, args.samples[0])
     if args.relay or args.send_key or not args.samples:
         parser.error("See bash scripts/job_astra.sh --help")
+    return await job(args, d, path)
+
+
+def relay_directory(run):
+    parent = Path.cwd() / "our_bmk"
+    if parent.is_symlink() or parent.stat().st_mode & 0o077:
+        sys.exit("Expected private our_bmk (700)")
+    d = parent / f".relay-{run}"
     if d.exists() or d.is_symlink():
         sys.exit("Use a fresh ID. Start the relay only after NEED_RELAY.")
-    return await job(args, d, path)
+    return d
 
 
 if __name__ == "__main__":

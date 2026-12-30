@@ -117,6 +117,49 @@ bash run_gpu_astra.sh --check astra_demo_01 01
 bash run_gpu_astra.sh astra_demo_01 01
 ```
 
+### 在一个 A800 任务内并行采集 Astra 轨迹
+
+第一阶段沿用 01～08 基准输入，使用 CGUA 和同一份 Batch 网关密钥。每个样例由独立进程调用原生成入口，保留提示词增强、high、40 轮、8 张预览和 81 帧 16 FPS 验收。仅在需要且获准时使用 `--allow-relay`。**中继自开发机启动起最多 48 小时**，证书有效期 3 天，正常结束提前关闭。大批次先预留收尾时间。
+
+在开发机的项目根目录执行 [README 的公共准备](README.md#公共准备)，保留同一 Bash 会话中的 `IMAGE`、`ROOT` 和 `WORKDIR`。确认 `our_bmk` 属于开发机用户且权限为 700。新的输出根目录必须是项目内 `sft_data` 或其子目录，已有目录需为同一属主、权限 700 且没有软链接。正式任务会自动创建缺少的目录。下面给出单卡、12 CPU、32 GiB 主机内存、四路并发的待测配置。
+
+```bash
+RUN="astra_parallel_$(date +%Y%m%d_%H%M%S)"
+DIR="$ROOT/sft_data/Astra/$RUN"
+ARGS=(-c a800 -q aq -j vc-astra-parallel -n 1 -p normal --gpu 1 --cpu 12 --mem 32
+      -i "$IMAGE" --no-resubmit --pfs --pfs-workdir "$WORKDIR")
+OPTIONS=(--run-id "$RUN" --samples 01 02 03 04 --output-root sft_data/Astra
+         --num-gpus 1 --workers-per-gpu 4 --startup-interval 20 --monitor-interval 1 --allow-relay)
+CMD=(bash scripts/job_astra_parallel.sh "${OPTIONS[@]}")
+"${CMD[@]}" --check && ssmlp submit "${ARGS[@]}" --dry-run -- "${CMD[@]}"
+```
+
+`--check` 仅做本地检查。确认预览中 GPU、CPU、内存、模板 RDMA、PFS 和命令正确，同一节点资源充足后，再执行一次提交。不要沿用串行示例的 6 CPU 参数。
+
+```bash
+ssmlp submit "${ARGS[@]}" --no-log -- "${CMD[@]}"
+read -rp 'Job ID: ' JOB
+ssmlp job logs "$JOB" --tail 30
+```
+
+按 [README 的 Astra 交接步骤](README.md#提交-astra) 操作。只有出现 `NEED_RELAY` 才在开发机启动中继。出现 `KEY_READY` 后进入本人任务的交互终端隐藏输入一次密钥。默认交接 ID 为 `$RUN`，可通过并行脚本的 `--relay` 和 `--send-key` 使用相同命令。切勿在命令、日志或任务环境中填写密钥。
+
+首批进程默认间隔 20 秒启动，空位动态补入待运行样例。按可用 CPU 集合分配每组 6 核，多个进程可共享一组。每个进程只看到一张分配到的 GPU，使用独立 CUDA 工作缓存。若无 CUDA 设备，打印警告并以单个执行位保留原有 CPU 回退。部分设备不匹配时停止。多卡需在同一副本同时调整 `--gpu` 和 `--num-gpus`，预留对应的 CPU 和内存。第一阶段未实测多卡，持久 CUDA 缓存仍按单卡识别。
+
+```bash
+cat "$DIR/batch_status.json"
+tail -n 20 "$DIR/scheduler.log"
+tail -n 20 "$DIR/01/attempt-001/run.log"
+# 退出时自动汇总，也可按当前已落盘的数据重新汇总
+envs/CGUA/bin/python -IB scripts/resource_summary.py "$DIR"
+cat "$DIR/monitoring/resource_summary.md"
+```
+
+- 每例在 `<编号>/attempt-001/` 下独立预检，随后写入原有的 `tasks.json`、`run/`、`timing.json` 和成功时的 `output.mp4`。单例计时排除预检。结果验收、文件关闭和属主交接成功后才标 `completed`。失败产物也交接。强制终止可能跳过收尾。
+- `monitoring/` 下的 `gpu_usage.csv`、`cpu_memory_usage.csv`、`worker_usage.csv`、`events.jsonl` 和汇总 JSON、Markdown 独立于轨迹。GPU 按整卡采集，内存以容器为准，进程 RSS 仅作参考。采样可能漏过短峰值。缺失项不计为零。吞吐量按已记录的批次运行时长及申请卡数计算，包含认证、预检与样例运行，排除集群排队和两次启动之间的停机时间。
+- 普通失败保留并继续。致命错误停止派发。确认旧任务已退出，使用相同 `RUN`、输入和配置，在 `OPTIONS` 追加 `--resume` 后重新构建 `CMD`、检查、预览、提交。已完成的跳过，已发布但缺交接的优先补交接，中断的从新目录重跑整个样例。只有加上 `--resume --retry-failed` 才重跑已标记失败的样例，可能再次产生用量。不要覆盖旧目录。若旧中继仍在清理，追加 `--session-id 新标识`，中继与密钥交接命令也改用该标识，输出目录仍用原 `RUN`。
+- 离线调度测试可用 `envs/CGUA/bin/python -IB tests/test_astra_parallel.py -v`，不访问模型或 GPU。
+
 ### 在单张 A800 上运行本地 Qwen
 
 仅这条路线需要本地模型权重。请先按模型许可获得官方 Qwen3.8-27B BF16 权重。下面的命令可在能访问 Hugging Face 的开发机执行。已有完整权重时跳过下载。
@@ -181,7 +224,7 @@ mkdir -p -m 700 "$VC_CUDA_STORE"
 
 ## 4. 从输入到输出
 
-Astra 由 `run_our_bmk.sh` 和 `run_our_bmk.py` 启动。针对本地 Qwen，`run_qwen_local.py` 负责调用 vLLM 和串行调度，`qwen_adapter.py` 转换模型回复并执行单个样例。两条路线共用 Harness 和 `run_our_bmk.py` 中的计时与发布检查。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
+串行 Astra 由 `run_our_bmk.sh` 和 `run_our_bmk.py` 启动。针对本地 Qwen，`run_qwen_local.py` 负责调用 vLLM 和串行调度，`qwen_adapter.py` 转换模型回复并执行单个样例。两条路线共用 Harness 和 `run_our_bmk.py` 中的计时与发布检查。下表使用相对 `Video-Coder-RL/uni-agent/examples/video_coder/` 的路径，Python 模块均在 `video_coder_harness/` 内。
 
 | 阶段 | 执行者与代码 | 数据如何流转 |
 |---|---|---|
@@ -213,7 +256,7 @@ Astra 由 `run_our_bmk.sh` 和 `run_our_bmk.py` 启动。针对本地 Qwen，`ru
 
 ## 5. 输出与排查
 
-每例的根目录为 `our_bmk/<run-id>/<编号>/`。任务详情在其下的 `run/tasks/openvid_<编号>/`。
+串行入口每例的根目录为 `our_bmk/<run-id>/<编号>/`，并行入口默认为 `sft_data/Astra/<run-id>/<编号>/attempt-001/`。任务详情在其下的 `run/tasks/openvid_<编号>/`。
 
 | 位置 | 用途 |
 |---|---|
