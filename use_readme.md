@@ -43,7 +43,7 @@ bash run_our_bmk.sh --help
 
 ## 2. 准备输入
 
-Astra 专用脚本和本地 Qwen 均使用仓库根目录相对路径 `../../our_input_vc/`。通用入口 `run_our_bmk.sh` 默认使用 `openvid_samples/`。目录结构相同，只需提供本次运行的编号，可使用 `01` 至 `08`。
+Astra 串行、并行 `--samples` 和本地 Qwen 均使用仓库根目录相对路径 `../../our_input_vc/`。通用入口 `run_our_bmk.sh` 默认使用 `openvid_samples/`。目录结构相同，只需提供本次运行的编号，可使用 `01` 至 `08`。
 
 ```text
 openvid_samples/
@@ -119,46 +119,108 @@ bash run_gpu_astra.sh astra_demo_01 01
 
 ### 在一个 A800 任务内并行采集 Astra 轨迹
 
-第一阶段沿用 01～08 基准输入，使用 CGUA 和同一份 Batch 网关密钥。每个样例由独立进程调用原生成入口，保留提示词增强、high、40 轮、8 张预览和 81 帧 16 FPS 验收。仅在需要且获准时使用 `--allow-relay`。**中继自开发机启动起最多 48 小时**，证书有效期 3 天，正常结束提前关闭。大批次先预留收尾时间。
+一个任务、一个副本，按 GPU UUID 分配执行进程，空位从同一队列继续领取样例。每例独立调用一次生成入口，保留首帧分析、提示词增强、Astra high、40 轮、8 张预览以及 81 帧、16 FPS 验收。先按 [README 公共准备](README.md#公共准备) 设置 `ROOT`、`WORKDIR`、`IMAGE`。以下命令在开发机项目根目录的同一个 Bash 会话执行。
 
-在开发机的项目根目录执行 [README 的公共准备](README.md#公共准备)，保留同一 Bash 会话中的 `IMAGE`、`ROOT` 和 `WORKDIR`。确认 `our_bmk` 属于开发机用户且权限为 700。新的输出根目录必须是项目内 `sft_data` 或其子目录，已有目录需为同一属主、权限 700 且没有软链接。正式任务会自动创建缺少的目录。下面给出单卡、12 CPU、32 GiB 主机内存、四路并发的待测配置。
+#### 选择一个输入来源
+
+| 参数 | 输入及顺序 |
+|---|---|
+| `--samples 01 03 04` | 保留基准校验，从 `../../our_input_vc` 按给定顺序读取 01～08 中的编号 |
+| `--dataset-root "$DATA"` | 按目录名的字典序扫描 `$DATA/<ID>/prompt.txt` 和 `$DATA/<ID>/first_frame.png` |
+| `--manifest "$DATA/dataset.jsonl"` | 按 UTF-8 JSONL 文件的非空行顺序读取，示例如下 |
+
+```jsonl
+{"id":"000001","prompt":"一只红球从斜坡滚下。","first_frame":"images/000001.png"}
+{"id":"scene_B","prompt":"一只小船经过木桥。","first_frame":"images/scene_B.png"}
+```
+
+JSONL 每行恰好含上面三个字段，图片路径相对清单所在目录或使用绝对路径，不能含 `..` 路径段。输入须在开发机和容器相同路径可读，使用直接文件，避免软链接、硬链接。首帧为单张 PNG，文字按原流程去首尾空白。ID 为 1～96 位字符串，首位为英文字母或数字，后续还可以用 `_-.`，保留前导零，不可重复或与批次控制文件、`monitoring` 同名。内部任务名为 `openvid_<ID>`。
+
+两种数据集入口无需 `../../our_input_vc`。可追加 `--offset 100 --limit 50` 跳过前 100 条再取 50 条（默认从 0 开始，0 条上限表示不限），或用 `--ids 000001 scene_B` 按源顺序选取指定 ID。不要同时使用两种筛选。检查会读取所选文字和图片并计算摘要。批次开始后不要移动或改写输入、清单、代码和环境。
+
+#### 预览与提交
+
+下面用现有目录演示双卡。将 `DATA` 换成实际数据集路径。每张卡建议先配 12 CPU、32 GiB 主机内存、四路并发。单卡可设 `GPUS=1`，更大规模先查同一节点余量。任务内和平台申请的卡数必须一致。`our_bmk` 应属于开发机账号且权限为 700，输出根目录必须在项目 `sft_data/` 下，已有目录需同属主、权限 700 且无软链接。
 
 ```bash
-RUN="astra_parallel_$(date +%Y%m%d_%H%M%S)"
+DATA="$(realpath ../../our_input_vc)"
+SOURCE=(--dataset-root "$DATA")
+# 改用 JSONL 时替换 SOURCE，或改为 SOURCE=(--samples 01 02 03 04)
+# SOURCE=(--manifest "$DATA/dataset.jsonl" --offset 0 --limit 100)
+GPUS=2
+RUN="astra_collection_$(date +%Y%m%d_%H%M%S)"
+SESSION="$RUN"
 DIR="$ROOT/sft_data/Astra/$RUN"
-ARGS=(-c a800 -q aq -j vc-astra-parallel -n 1 -p normal --gpu 1 --cpu 12 --mem 32
-      -i "$IMAGE" --no-resubmit --pfs --pfs-workdir "$WORKDIR")
-OPTIONS=(--run-id "$RUN" --samples 01 02 03 04 --output-root sft_data/Astra
-         --num-gpus 1 --workers-per-gpu 4 --startup-interval 20 --monitor-interval 1 --allow-relay)
-CMD=(bash scripts/job_astra_parallel.sh "${OPTIONS[@]}")
+ROUTE=()
+# 仅在允许使用开发机到 Batch 网关的专用中继时启用下一行
+# ROUTE=(--allow-relay --relay-reserve-minutes 60)
+ARGS=(-c a800 -q aq -j vc-astra-parallel -n 1 -p normal --gpu "$GPUS"
+      --cpu "$((12 * GPUS))" --mem "$((32 * GPUS))" -i "$IMAGE"
+      --max-retry 0 --no-resubmit --pfs --pfs-workdir "$WORKDIR")
+OPTIONS=(--run-id "$RUN" "${SOURCE[@]}" --output-root sft_data/Astra
+         --num-gpus "$GPUS" --workers-per-gpu 4 --startup-interval 20
+         --monitor-interval 1 "${ROUTE[@]}")
+CMD=(bash scripts/job_astra_parallel.sh "${OPTIONS[@]}" --session-id "$SESSION")
 "${CMD[@]}" --check && ssmlp submit "${ARGS[@]}" --dry-run -- "${CMD[@]}"
 ```
 
-`--check` 仅做本地检查。确认预览中 GPU、CPU、内存、模板 RDMA、PFS 和命令正确，同一节点资源充足后，再执行一次提交。不要沿用串行示例的 6 CPU 参数。
+`--check` 离线检查输入、环境和计划，不申请 GPU、不调用模型。`--dry-run` 在平台预览。确认配置、模板 RDMA、余量和任务命令后提交一次。normal 调度可能触发平台抢占。
 
 ```bash
 ssmlp submit "${ARGS[@]}" --no-log -- "${CMD[@]}"
-read -rp 'Job ID: ' JOB
+read -rp 'Astra job ID: ' JOB
+ssmlp job info "$JOB" -c a800 --no-collect
 ssmlp job logs "$JOB" --tail 30
 ```
 
-按 [README 的 Astra 交接步骤](README.md#提交-astra) 操作。只有出现 `NEED_RELAY` 才在开发机启动中继。出现 `KEY_READY` 后进入本人任务的交互终端隐藏输入一次密钥。默认交接 ID 为 `$RUN`，可通过并行脚本的 `--relay` 和 `--send-key` 使用相同命令。切勿在命令、日志或任务环境中填写密钥。
+仅出现 `NEED_RELAY` 时，在 10 分钟内启动仅通往 Batch 网关的加密中继。开发机需要保持在线。直连成功时跳过此步。
 
-首批进程默认间隔 20 秒启动，空位动态补入待运行样例。按可用 CPU 集合分配每组 6 核，多个进程可共享一组。每个进程只看到一张分配到的 GPU，使用独立 CUDA 工作缓存。若无 CUDA 设备，打印警告并以单个执行位保留原有 CPU 回退。部分设备不匹配时停止。多卡需在同一副本同时调整 `--gpu` 和 `--num-gpus`，预留对应的 CPU 和内存。第一阶段未实测多卡，持久 CUDA 缓存仍按单卡识别。
+```bash
+read -rp 'Developer private IPv4: ' DEV_IP
+tmux new-session -d -s "$SESSION" -c "$ROOT" bash scripts/job_astra_parallel.sh --relay "$SESSION" "$DEV_IP"
+ssmlp job logs "$JOB" --tail 30
+```
+
+**中继从开发机启动起最多 48 小时**。调度器按中继就绪文件的时间估算到期时间。默认提前 60 分钟停止派发，允许在跑样例继续，日志标记 `relay_draining`。按长样例耗时调整 `--relay-reserve-minutes`（1～2879）。预留时间不保证所有样例赶在到期前完成。直连不受此限制。
+
+出现 `KEY_READY` 后在交互终端执行下列命令。核对本人任务，只在隐藏提示处输入有 Batch 和 Astra 权限的密钥。整批共用一次认证，切勿将密钥写入命令、脚本、日志或 PFS。参见 [Astra 密钥交接](README.md#提交-astra)。
+
+```bash
+ssmlp job exec -p worker-0 "$JOB" -- bash "$ROOT/scripts/job_astra_parallel.sh" --send-key "$SESSION"
+ssmlp job logs "$JOB" --tail 30
+```
+
+默认每隔 20 秒启动一个初始进程，后续空位直接补入。每例只看到一张 GPU，CPU 按 6 个逻辑 CPU 一组共享。无 CUDA 设备时会警告并保留一个 CPU 执行位。实际卡数与申请部分不符时停止。每次尝试都独立预检，同一 GPU 架构、驱动、bpy 和内核可复用兼容的持久快照，预检按绑定的 UUID 查询。正常退出并交接后清理本次生成的独立工作缓存，异常中断或仍有进程时可能留存。不会扫描清理其他批次。
+
+#### 查看结果、统计与恢复
 
 ```bash
 cat "$DIR/batch_status.json"
 tail -n 20 "$DIR/scheduler.log"
-tail -n 20 "$DIR/01/attempt-001/run.log"
-# 退出时自动汇总，也可按当前已落盘的数据重新汇总
+# 以下两条用于数据集模式，ID 改成实际样例
+ID=01
+cat "$DIR/$ID/status.json"
+wc -l "$DIR/collection_index.jsonl"
+tail -n 20 "$DIR/$ID/attempt-001/run.log"
+# 退出时自动汇总，也可基于当前已有数据重新生成报告
 envs/CGUA/bin/python -IB scripts/resource_summary.py "$DIR"
 cat "$DIR/monitoring/resource_summary.md"
 ```
 
-- 每例在 `<编号>/attempt-001/` 下独立预检，随后写入原有的 `tasks.json`、`run/`、`timing.json` 和成功时的 `output.mp4`。单例计时排除预检。结果验收、文件关闭和属主交接成功后才标 `completed`。失败产物也交接。强制终止可能跳过收尾。
-- `monitoring/` 下的 `gpu_usage.csv`、`cpu_memory_usage.csv`、`worker_usage.csv`、`events.jsonl` 和汇总 JSON、Markdown 独立于轨迹。GPU 按整卡采集，内存以容器为准，进程 RSS 仅作参考。采样可能漏过短峰值。缺失项不计为零。吞吐量按已记录的批次运行时长及申请卡数计算，包含认证、预检与样例运行，排除集群排队和两次启动之间的停机时间。
-- 普通失败保留并继续。致命错误停止派发。确认旧任务已退出，使用相同 `RUN`、输入和配置，在 `OPTIONS` 追加 `--resume` 后重新构建 `CMD`、检查、预览、提交。已完成的跳过，已发布但缺交接的优先补交接，中断的从新目录重跑整个样例。只有加上 `--resume --retry-failed` 才重跑已标记失败的样例，可能再次产生用量。不要覆盖旧目录。若旧中继仍在清理，追加 `--session-id 新标识`，中继与密钥交接命令也改用该标识，输出目录仍用原 `RUN`。
-- 离线调度测试可用 `envs/CGUA/bin/python -IB tests/test_astra_parallel.py -v`，不访问模型或 GPU。
+- 数据集模式固定 `dataset_manifest.jsonl` 及摘要。`batch_status.json` 通常每 30 秒更新总数和各状态计数，状态变化即时写入 `<ID>/status.json`。未派发的样例尚无目录。仅验收与权限交接均成功的样例进入 `collection_index.jsonl`，其中各路径均相对批次目录。基准模式保留原有整批状态结构。
+- 在 `<ID>/attempt-001/` 查看 `input.json`（数据集）、`tasks.json`、`preflight.json`、`timing.json`、`run/tasks/openvid_<ID>/traj.json` 和验收通过的 `output.mp4`。基准单例计时排除预检。数据集单例计时包含生成入口内部的预检，`preflight_seconds` 只统计 Blender 报告的执行秒数。两种计时都排除 chown。
+- `monitoring/` 保存整卡、容器、Worker 采样 CSV 及资源汇总 JSON 和 Markdown。整卡占用不能均摊到样例，短峰值可能漏采。RPM 按请求时间、TPM 按响应时间估算，含增强和可识别的重试。时间戳或用量缺失时统计不完整，不能代表整个共享网关项目。按自然分钟和滚动 60 秒分别查看峰值。参考额度可在离线汇总命令后追加 `--rpm-limit 1000 --tpm-limit 20000000` 调整，仅用于计算占比。吞吐按记录的批次耗时和卡数计算，不累加并发用时。
+- 普通失败保留并继续，致命错误停止派发，失败产物也交接。强停可能跳过收尾。确认旧任务已结束，保持原 `RUN`、输入、筛选及资源配置，使用新会话重新预览。成功样例核验后跳过，交接未完成时先修复，中断样例新建 attempt 从头运行。只有显式增加 `--retry-failed` 才重跑普通失败样例。恢复时从逐例状态重建索引，输入或已验收文件变化会中止恢复。
+
+```bash
+SESSION="resume_$(date +%Y%m%d_%H%M%S)"
+CMD=(bash scripts/job_astra_parallel.sh "${OPTIONS[@]}" --session-id "$SESSION" --resume)
+# 如需重跑失败样例，追加 CMD+=(--retry-failed)
+"${CMD[@]}" --check && ssmlp submit "${ARGS[@]}" --dry-run -- "${CMD[@]}"
+# 重新核对预览后，沿用上面的正式提交与密钥交接步骤，使用新 JOB 和 SESSION
+```
+
+离线回归用 `envs/CGUA/bin/python -IB tests/test_astra_parallel.py -v` 和 `envs/CGUA/bin/python -IB tests/test_astra_collection.py -v`。模拟设备测试无法替代多卡实测。
 
 ### 在单张 A800 上运行本地 Qwen
 
@@ -209,7 +271,7 @@ envs/CGUA/bin/python -IBu run_qwen_local.py --run-id local_demo_01_03 01 02 03
 
 ### A800 渲染与 CUDA 缓存
 
-使用 GPU 入口时，给容器分配一张可见的 A800，确保驱动支持 CUDA，且容器内可运行 `nvidia-smi`。GPU 预检限时 600 秒，CPU 预检限时 120 秒。缺少可用的单张 A800 时程序会提示 `GPU_FALLBACK` 并尝试 CPU。预检时若已经进入渲染后超时，程序会终止并打印阶段日志。
+每个 GPU 渲染进程使用一张可见的 A800，确保驱动支持 CUDA，且容器内可运行 `nvidia-smi`。GPU 预检限时 600 秒，CPU 预检限时 120 秒。缺少可用的单张 A800 时程序会提示 `GPU_FALLBACK` 并尝试 CPU。预检时若已经进入渲染后超时，程序会终止并打印阶段日志。
 
 Astra 专用脚本使用项目的 `envs/runtime/cuda-cache/`。本地 Qwen 默认使用相同位置。将仓库和缓存挂在同一持久卷上即可跨任务复用。若本地 Qwen 需要单独指定持久缓存目录，可在启动运行脚本前执行以下命令。
 
@@ -219,7 +281,7 @@ mkdir -p -m 700 "$VC_CUDA_STORE"
 ```
 
 - `VC_CUDA_STORE` 需要绝对路径，目录权限为 700，路径不要经过符号链接。不设置时默认保存到项目的 `envs/runtime/cuda-cache/`。如果每次启动都复制项目到临时目录，务必显式指向持久卷。只使用本人可信的缓存。
-- 预检前按 Blender 版本、GPU 计算能力、驱动版本和 PTX 文件摘要匹配快照并校验文件，恢复到本次运行独立的 CUDA 缓存。检查 `our_bmk/<run-id>/preflight.json` 的 `report.cuda_cache`。`source=cold` 表示没有匹配快照，`restored` 表示已恢复文件，实际是否复用还要看首次渲染耗时。`local` 表示本次运行目录已有缓存。缓存不可用时查看 `CUDA_CACHE` 日志。缓存与视频、轨迹及模型服务的提示词缓存相互独立。
+- 预检前按 Blender 版本、GPU 计算能力、驱动版本和 PTX 文件摘要匹配快照并校验文件，恢复到本次运行独立的 CUDA 缓存。串行检查 `our_bmk/<run-id>/preflight.json`，并行检查各次尝试的 `preflight.json` 中的 `report.cuda_cache`。`source=cold` 表示没有匹配快照，`restored` 表示已恢复文件，实际是否复用还要看首次渲染耗时。`local` 表示本次运行目录已有缓存。缓存不可用时查看 `CUDA_CACHE` 日志。缓存与视频、轨迹及模型服务的提示词缓存相互独立。
 - 个人缓存和已安装环境不随 Git 仓库发布。使用其他机器或新驱动后，首次渲染可能重新编译。
 
 ## 4. 从输入到输出

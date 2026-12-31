@@ -21,8 +21,13 @@ def digest(path):
 
 
 def cache_key():
+    # nvidia-smi may enumerate every GPU in the Pod even for a masked CUDA process.
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+    target = []
+    if re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", visible):
+        target = ["--id=" + visible]
     info = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=compute_cap,driver_version", "--format=csv,noheader"],
+        ["nvidia-smi", *target, "--query-gpu=compute_cap,driver_version", "--format=csv,noheader"],
         text=True, timeout=10, env={"PATH": "/usr/bin:/bin:/usr/local/nvidia/bin"})
     match = re.fullmatch(r"\s*(\d+)\.(\d+),\s*([0-9.]+)\s*", info)
     if not match:
