@@ -1,0 +1,22 @@
+# All paths except zero_config are relative to the launch directory.
+model: envs/runtime/models/Qwen3.8-27B
+zero_config: zero2.yaml
+mode: agent_only
+seed: 42
+epochs: 2
+learning_rate: 1.0e-5
+warmup_ratio: 0.03
+weight_decay: 0.0
+max_grad_norm: 1.0
+micro_batch: 1
+grad_accum: 2
+# Only active in joint mode. These control different quantities.
+general_sample_fraction: 0.5
+general_loss_weight: 0.5
+# Check after the image processor expands all placeholders.
+max_length: 73728
+agent_max_tokens: 16384
+agent_max_images: 9
+require_full_reserve: true
+# When false, retire the last completed state only after the next one is published.
+keep_all_states: false
